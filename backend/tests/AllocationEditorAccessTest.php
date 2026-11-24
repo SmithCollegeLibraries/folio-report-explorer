@@ -9,7 +9,7 @@ require __DIR__ . '/../vendor/yiisoft/yii2/Yii.php';
 
 use app\controllers\FolioQueryController;
 use app\models\User;
-use yii\base\Action;
+use Firebase\JWT\JWT;
 use yii\filters\AccessControl;
 use yii\web\Application;
 use yii\web\ForbiddenHttpException;
@@ -25,6 +25,15 @@ new Application([
         'folioDb' => ['class' => yii\db\Connection::class, 'dsn' => 'sqlite::memory:'],
     ],
 ]);
+
+set_exception_handler(function ($exception) {
+    fwrite(STDERR, get_class($exception) . "\n");
+    exit(1);
+});
+
+if (($argv[1] ?? null) === '--exception-exit-probe') {
+    throw new RuntimeException('Exception exit probe');
+}
 
 $createUsersSql = <<<'SQL'
 CREATE TABLE users (
@@ -168,23 +177,101 @@ function allocationEditorCall($identityId, $action, array $query = [], array $bo
 
 function allocationEditorRouteAccess($identityId, $action)
 {
-    Yii::$app->user->setIdentity(User::findOne($identityId));
+    $identity = $identityId instanceof User ? $identityId : User::findOne($identityId);
+    Yii::$app->user->setIdentity($identity);
     Yii::$app->response->statusCode = 200;
     Yii::$app->response->data = null;
     $controller = new FolioQueryController('folio-query', Yii::$app);
+    $resolvedAction = $controller->createAction($action);
+    allocationEditorAssert($resolvedAction !== null, 'The controller resolves the ' . $action . ' action.');
     $config = $controller->behaviors()['access'];
     unset($config['class']);
     $access = new AccessControl($config);
 
     try {
         return [
-            'allowed' => $access->beforeAction(new Action($action, $controller)),
+            'allowed' => $access->beforeAction($resolvedAction),
             'status' => Yii::$app->response->statusCode,
+            'body' => Yii::$app->response->data,
         ];
     } catch (ForbiddenHttpException $error) {
-        return ['allowed' => false, 'status' => $error->statusCode];
+        return ['allowed' => false, 'status' => $error->statusCode, 'body' => Yii::$app->response->data];
     }
 }
+
+function allocationEditorDispatch($identityId, $action, array $params = [], array $body = [])
+{
+    $secret = 'allocation-editor-access-test-secret';
+    $previousSecret = getenv('JWT_SECRET');
+    $token = JWT::encode(['sub' => (int)$identityId, 'exp' => time() + 3600], $secret, 'HS256');
+    $headers = Yii::$app->request->headers;
+    Yii::$app->request->setBodyParams($body);
+    Yii::$app->response->statusCode = 200;
+    Yii::$app->response->data = null;
+    $controller = new FolioQueryController('folio-query', Yii::$app);
+
+    try {
+        putenv('JWT_SECRET=' . $secret);
+        $headers->set('Authorization', 'Bearer ' . $token);
+        $result = $controller->runAction($action, $params);
+        $responseBody = Yii::$app->response->data;
+        return [
+            'status' => Yii::$app->response->statusCode,
+            'body' => $responseBody === null ? $result : $responseBody,
+        ];
+    } finally {
+        $headers->remove('Authorization');
+        if ($previousSecret === false) {
+            putenv('JWT_SECRET');
+        } else {
+            putenv('JWT_SECRET=' . $previousSecret);
+        }
+    }
+}
+
+$adminOnlyActions = [
+    'settings', 'settings-save', 'settings-test', 'nl2sql-preflight',
+    'reference-cache-status', 'reference-cache-candidates', 'reference-cache-candidate-review', 'reference-cache-refresh',
+    'training-list', 'training-detail', 'training-create', 'training-update', 'training-delete',
+    'report-create', 'report-update', 'report-delete', 'report-generate', 'report-convert',
+    'user-list', 'user-allocation-colleges', 'user-approve', 'user-role', 'user-delete', 'user-notifications',
+    'admin-widget-create', 'admin-widget-update', 'admin-widget-delete',
+    'report-review-list', 'report-review-detail', 'report-review-claim', 'report-review-update',
+    'query-memory-list', 'query-feedback-reuse-approval', 'query-feedback-suppression',
+];
+
+foreach ($adminOnlyActions as $action) {
+    $plainAccess = allocationEditorRouteAccess(2, $action);
+    allocationEditorAssert(!$plainAccess['allowed'], 'An ordinary user is denied ' . $action . '.');
+    allocationEditorAssert($plainAccess['status'] === 403, 'An ordinary user receives HTTP 403 for ' . $action . '.');
+    allocationEditorAssert($plainAccess['body'] === ['error' => 'Forbidden'], 'An ordinary user receives stable forbidden copy for ' . $action . '.');
+
+    $adminAccess = allocationEditorRouteAccess(1, $action);
+    allocationEditorAssert($adminAccess['allowed'], 'A persisted administrator is allowed ' . $action . '.');
+}
+
+allocationEditorAssert(allocationEditorRouteAccess(2, 'training-correct')['allowed'], 'An ordinary user can still submit training corrections.');
+allocationEditorAssert(allocationEditorRouteAccess(2, 'report-run')['allowed'], 'An ordinary user can still run reports.');
+
+$forgedAdministrator = new User();
+$forgedAdministrator->setAttributes([
+    'id' => 2,
+    'username' => 'plain',
+    'role' => 'admin',
+    'is_approved' => 1,
+], false);
+$forgedAccess = allocationEditorRouteAccess($forgedAdministrator, 'user-role');
+allocationEditorAssert(Yii::$app->user->identity === $forgedAdministrator, 'The forged administrator identity remains active during rule evaluation.');
+allocationEditorAssert(!$forgedAccess['allowed'] && $forgedAccess['status'] === 403, 'An in-memory administrator whose stored role is user is denied.');
+allocationEditorAssert($forgedAccess['body'] === ['error' => 'Forbidden'], 'A forged administrator receives stable forbidden copy.');
+
+$roleChange = allocationEditorDispatch(2, 'user-role', ['id' => 2], ['role' => 'admin']);
+allocationEditorAssert($roleChange['status'] === 403, 'An ordinary user cannot dispatch a role change.');
+allocationEditorAssert($roleChange['body'] === ['error' => 'Forbidden'], 'A denied role change returns stable forbidden copy.');
+allocationEditorAssert(User::findOne(2)->role === 'user', 'A denied role change leaves the stored role unchanged.');
+
+$adminRoleChange = allocationEditorDispatch(1, 'user-role', ['id' => 2], ['role' => 'user']);
+allocationEditorAssert($adminRoleChange['status'] === 200, 'An administrator token can dispatch a role change.');
 
 foreach ([
     'local-alloc-list', 'local-alloc-years', 'local-alloc-upsert',

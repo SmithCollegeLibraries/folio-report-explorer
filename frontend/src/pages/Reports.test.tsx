@@ -6,6 +6,7 @@ import axios from 'axios';
 import ReportDetail from './ReportDetail';
 import Reports from './Reports';
 import type { ReportTemplate } from '../types';
+import { listReports } from '../api/client';
 import { useAuth } from '../hooks/useAuth';
 
 vi.mock('../hooks/useAuth', async (importOriginal) => {
@@ -209,6 +210,25 @@ afterEach(() => {
 });
 
 describe('Reports', () => {
+  it('shows report creation only to administrators', async () => {
+    renderReports();
+    expect(await screen.findByText('MARC Field, Indicator, and Content Finder')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Create with AI' })).not.toBeInTheDocument();
+
+    cleanup();
+    vi.mocked(listReports).mockResolvedValueOnce({});
+    renderReports();
+    expect(await screen.findByText('No reports are available yet.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Create with AI' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Create one with AI' })).not.toBeInTheDocument();
+
+    cleanup();
+    setAdmin(true);
+    renderReports();
+    fireEvent.click(await screen.findByRole('button', { name: 'Create with AI' }));
+    expect(screen.getByRole('heading', { name: 'Create Report with AI' })).toBeInTheDocument();
+  });
+
   it('shows grouped category sections on the reports landing page', async () => {
     const queryClient = new QueryClient({
       defaultOptions: {

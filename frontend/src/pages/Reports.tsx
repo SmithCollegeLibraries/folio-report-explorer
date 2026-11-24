@@ -6,6 +6,7 @@ import { listReports } from '../api/client';
 import ReportCatalogControls from '../components/ReportCatalogControls';
 import ReportCatalogSection from '../components/ReportCatalogSection';
 import GenerateModal from '../components/GenerateModal';
+import { useAuth } from '../hooks/useAuth';
 import { usePinnedReports } from '../hooks/usePinnedReports';
 import { useReportCatalogFilter } from '../hooks/useReportCatalogFilter';
 import type { ReportSummary } from '../types';
@@ -14,6 +15,7 @@ import { REPORT_CATEGORIES } from '../utils/reports';
 export default function Reports() {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
+  const { isAdmin } = useAuth();
   const [showGenerate, setShowGenerate] = useState(false);
 
   const { data: groupedReports, isLoading } = useQuery({
@@ -72,13 +74,15 @@ export default function Reports() {
                 </div>
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => setShowGenerate(true)}
-              className="flex items-center gap-2 rounded-xl bg-purple-600 px-4 py-3 text-sm font-medium text-white transition-colors hover:bg-purple-700"
-            >
-              <Sparkles size={16} /> Create with AI
-            </button>
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => setShowGenerate(true)}
+                className="flex items-center gap-2 rounded-xl bg-purple-600 px-4 py-3 text-sm font-medium text-white transition-colors hover:bg-purple-700"
+              >
+                <Sparkles size={16} /> Create with AI
+              </button>
+            )}
           </div>
 
           <div className="space-y-7 px-6 py-6">
@@ -100,13 +104,15 @@ export default function Reports() {
               <div className="flex h-64 flex-col items-center justify-center text-center text-stone-400">
                 <FileText size={40} className="mb-3 opacity-50" />
                 <p className="text-sm">No reports are available yet.</p>
-                <button
-                  type="button"
-                  onClick={() => setShowGenerate(true)}
-                  className="mt-3 text-sm text-purple-600 hover:text-purple-700"
-                >
-                  Create one with AI
-                </button>
+                {isAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => setShowGenerate(true)}
+                    className="mt-3 text-sm text-purple-600 hover:text-purple-700"
+                  >
+                    Create one with AI
+                  </button>
+                )}
               </div>
             )}
 
@@ -144,7 +150,7 @@ export default function Reports() {
         </div>
       </div>
 
-      {showGenerate && (
+      {isAdmin && showGenerate && (
         <GenerateModal
           onClose={() => setShowGenerate(false)}
           onCreated={() => {

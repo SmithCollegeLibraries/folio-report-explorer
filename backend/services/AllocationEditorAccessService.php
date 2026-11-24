@@ -33,15 +33,6 @@ final class AllocationEditorAccessService
                     Yii::$app->response->data = ['error' => 'You are not permitted to edit allocations.'];
                 },
             ],
-            [
-                'allow' => false,
-                'actions' => ['user-allocation-colleges'],
-                'roles' => ['@'],
-                'denyCallback' => function ($rule, $action) {
-                    Yii::$app->response->statusCode = 403;
-                    Yii::$app->response->data = ['error' => 'Forbidden'];
-                },
-            ],
         ];
     }
 
