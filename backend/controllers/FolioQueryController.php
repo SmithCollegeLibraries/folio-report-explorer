@@ -120,52 +120,45 @@ class FolioQueryController extends Controller
             ];
 
             // Role-based access control
+            $adminActions = [
+                'settings', 'settings-save', 'settings-test', 'nl2sql-preflight', 'reference-cache-status', 'reference-cache-candidates', 'reference-cache-candidate-review', 'reference-cache-refresh',
+                'training-list', 'training-detail', 'training-create', 'training-update', 'training-delete',
+                'report-create', 'report-update', 'report-delete', 'report-generate', 'report-convert',
+                'user-list', 'user-allocation-colleges', 'user-approve', 'user-role', 'user-delete', 'user-notifications',
+                'admin-widget-create', 'admin-widget-update', 'admin-widget-delete',
+                'report-review-list', 'report-review-detail', 'report-review-claim', 'report-review-update',
+                'query-memory-list', 'query-feedback-reuse-approval', 'query-feedback-suppression',
+            ];
             $behaviors['access'] = [
                 'class' => \yii\filters\AccessControl::class,
                 'except' => ['options', 'health', 'auth-refresh'],
                 'rules' => array_merge(
                     [
-                    // Admin-only actions
-                    [
-                        'allow' => true,
-                        'actions' => [
-                            'settings', 'settings-save', 'settings-test', 'nl2sql-preflight', 'reference-cache-status', 'reference-cache-candidates', 'reference-cache-candidate-review', 'reference-cache-refresh',
-                            'training-list', 'training-detail', 'training-create',
-                            'training-update', 'training-delete', 'training-correct',
-                            'report-create', 'report-update', 'report-delete',
-                            'report-generate', 'report-convert',
-                            'user-list', 'user-allocation-colleges', 'user-approve', 'user-role', 'user-delete', 'user-notifications',
-                            'admin-widget-create', 'admin-widget-update', 'admin-widget-delete',
-                            'report-review-list', 'report-review-detail', 'report-review-claim', 'report-review-update',
-                            'query-memory-list', 'query-feedback-reuse-approval', 'query-feedback-suppression',
+                        [
+                            'allow' => true,
+                            'actions' => $adminActions,
+                            'roles' => ['@'],
+                            'matchCallback' => function ($rule, $action) {
+                                return $this->isPersistedAdministrator();
+                            },
                         ],
-                        'roles' => ['@'],
-                        'matchCallback' => function ($rule, $action) {
-                            return $this->isPersistedAdministrator();
-                        },
-                    ],
+                        [
+                            'allow' => false,
+                            'actions' => $adminActions,
+                            'roles' => ['@'],
+                            'denyCallback' => function ($rule, $action) {
+                                Yii::$app->response->statusCode = 403;
+                                Yii::$app->response->data = ['error' => 'Forbidden'];
+                            },
+                        ],
                     ],
                     \app\services\AllocationEditorAccessService::rules(),
                     [
-                    // Stable API denial for authenticated non-administrators.
-                    [
-                        'allow' => false,
-                        'actions' => [
-                            'report-review-list', 'report-review-detail',
-                            'report-review-claim', 'report-review-update',
-                            'query-memory-list', 'query-feedback-reuse-approval', 'query-feedback-suppression',
+                        // Any authenticated user
+                        [
+                            'allow' => true,
+                            'roles' => ['@'],
                         ],
-                        'roles' => ['@'],
-                        'denyCallback' => function ($rule, $action) {
-                            Yii::$app->response->statusCode = 403;
-                            Yii::$app->response->data = ['error' => 'Forbidden'];
-                        },
-                    ],
-                    // Any authenticated user
-                    [
-                        'allow' => true,
-                        'roles' => ['@'],
-                    ],
                     ]
                 ),
             ];
