@@ -6,11 +6,11 @@ require_once __DIR__ . '/../services/CatalogingReportCompilerService.php';
 require_once __DIR__ . '/../services/ReportExecutionContractService.php';
 require_once __DIR__ . '/../services/SqlBuilderService.php';
 require_once __DIR__ . '/../services/FolioSchemaService.php';
+require_once __DIR__ . '/../services/LdpSqlPolicyService.php';
 
 use app\models\ReportTemplate;
 use app\services\CatalogingReportCompilerService;
 use app\services\ReportExecutionContractService;
-use app\services\SqlBuilderService;
 
 function acquisitionsMissingUnitAssert($condition, string $message): void
 {
@@ -84,8 +84,7 @@ acquisitionsMissingUnitAssert(strpos($defaults['sql'], 'workflow_status IN (') =
 acquisitionsMissingUnitAssert(strpos($defaults['sql'], 'order_type IN (') === false, 'All order types preserve the previous result set.');
 acquisitionsMissingUnitAssert(count($db->queries) === 1, 'Probe the required reporting tables in one lookup.');
 ReportExecutionContractService::assertStaticExportSql($defaults['sql'], ['fetchRowLimit' => 100001]);
-SqlBuilderService::validateSafety($defaults['sql']);
-SqlBuilderService::validateTablePolicy($defaults['sql']);
+\app\services\LdpSqlPolicyService::validateExportSql($defaults['sql'], $defaults['sql']);
 
 $filtered = $compile([
     'createdStartDate' => '2026-10-01', 'createdEndDate' => '2026-10-31',
@@ -99,8 +98,7 @@ acquisitionsMissingUnitAssert(strpos($filtered['sql'], 'workflow_status IN (:wor
 acquisitionsMissingUnitAssert(strpos($filtered['sql'], 'order_type IN (:orderType0)') !== false, 'Apply the selected order type as a bound filter.');
 acquisitionsMissingUnitAssert(strpos($filtered['sql'], '2026-10-01') === false, 'Do not interpolate the selected created-date bounds.');
 ReportExecutionContractService::assertStaticExportSql($filtered['sql'], ['fetchRowLimit' => 100001]);
-SqlBuilderService::validateSafety($filtered['sql']);
-SqlBuilderService::validateTablePolicy($filtered['sql']);
+\app\services\LdpSqlPolicyService::validateExportSql($filtered['sql'], $filtered['sql']);
 
 acquisitionsMissingUnitThrows(function () use ($compile) { $compile(['createdStartDate' => '2026-02-30']); }, 'createdStartDate', 'Reject invalid created-date values.');
 acquisitionsMissingUnitThrows(function () use ($compile) { $compile(['createdStartDate' => '2026-11-01', 'createdEndDate' => '2026-10-31']); }, 'createdEndDate', 'Reject a start date after the end date.');

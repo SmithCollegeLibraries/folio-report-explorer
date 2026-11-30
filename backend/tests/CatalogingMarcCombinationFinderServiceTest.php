@@ -3,6 +3,9 @@
 require_once __DIR__ . '/support/CatalogingMarcCombinationFinderFixture.php';
 require_once __DIR__ . '/../exceptions/ReportParameterValidationException.php';
 require_once __DIR__ . '/../services/CatalogingMarcLocationScopeService.php';
+require_once __DIR__ . '/../services/FolioSchemaService.php';
+require_once __DIR__ . '/../services/SqlBuilderService.php';
+require_once __DIR__ . '/../services/LdpSqlPolicyService.php';
 if (is_file(__DIR__ . '/../services/CatalogingMarcConditionValidator.php')) {
     require_once __DIR__ . '/../services/CatalogingMarcConditionValidator.php';
 }
@@ -160,6 +163,7 @@ marcCombinationServiceCase('the compiler accepts the new report and returns the 
         'c1_contentRule' => 'contains', 'c1_searchValue' => 'Fiction',
         'c2_marcTag' => '563', 'c2_subfieldCode' => 'a',
     ]);
+    \app\services\LdpSqlPolicyService::validateExportSql($compiled['sql'], $compiled['sql']);
     marcCombinationServiceSame('655+563', $compiled['marcTag'] ?? null, 'The safe filename tag source lists active tags in slot order.');
     marcCombinationServiceSame('11111111-1111-4111-8111-111111111111', $compiled['location']['id'] ?? null, 'The compiler resolves the selected location.');
     foreach (['sql', 'params', 'location', 'locations', 'marcTag', 'identity'] as $key) {

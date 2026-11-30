@@ -8,6 +8,7 @@ use app\models\QueryJob;
 use app\services\DatabaseRetryService;
 use app\services\FolioIdentifierCsvService;
 use app\services\FolioExportSessionService;
+use app\services\LdpSqlPolicyService;
 use app\services\LocalReportSqlService;
 use app\services\ReportExecutionContractService;
 
@@ -178,7 +179,6 @@ class ExportWorkerController extends Controller
                 $dataSource = 'folio';
             }
             $params = $job->getDecodedParams();
-
             $exportDir = Yii::getAlias('@runtime/exports');
             if (!is_dir($exportDir) && !mkdir($exportDir, 0775, true) && !is_dir($exportDir)) {
                 throw new \RuntimeException('Failed to create exports directory.');
@@ -189,11 +189,11 @@ class ExportWorkerController extends Controller
             if ($fileHandle === false) {
                 throw new \RuntimeException('Failed to open export file for writing.');
             }
-
             $genericMaxRows = (int) (Yii::$app->params['exportRowLimit'] ?? 500000);
             $contract = ReportExecutionContractService::fromJob($job);
-            if ($dataSource === 'local') LocalReportSqlService::validateSql($job->sql_text);
             $sql = $this->prepareExportSql($job, $genericMaxRows);
+            if ($dataSource === 'local') LocalReportSqlService::validateSql($job->sql_text);
+            else LdpSqlPolicyService::validateExportSql($job->sql_text, $sql);
             if ($dataSource === 'local') $stmt = LocalReportSqlService::openStatementWithReconnectRetry($sql, $params, 'export-worker.execute_export.local');
             else {
                 $db = Yii::$app->folioDb;

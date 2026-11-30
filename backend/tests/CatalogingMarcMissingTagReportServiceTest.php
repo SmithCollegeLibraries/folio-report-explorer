@@ -14,6 +14,9 @@ namespace yii\db {
 namespace {
     require_once __DIR__ . '/../models/ReportTemplate.php';
     require_once __DIR__ . '/../services/CatalogingMarcMissingTagReportService.php';
+    require_once __DIR__ . '/../services/FolioSchemaService.php';
+    require_once __DIR__ . '/../services/SqlBuilderService.php';
+    require_once __DIR__ . '/../services/LdpSqlPolicyService.php';
 
     use app\models\ReportTemplate;
     use app\services\CatalogingMarcMissingTagReportService;
@@ -130,6 +133,7 @@ namespace {
     marcCompilerAssertSame(true, CatalogingMarcMissingTagReportService::supports($report), 'The fixed report slug must be supported.');
 
     $effective = CatalogingMarcMissingTagReportService::build($report, marcCompilerInputs(), $db);
+    \app\services\LdpSqlPolicyService::validateExportSql($effective['sql'], $effective['sql']);
     marcCompilerAssertContains('FROM inventory.item__t item', $effective['sql'], 'Effective-item scope must begin with items.');
     marcCompilerAssertContains('location.id = item.effective_location_id', $effective['sql'], 'Effective-item scope must use effective item location.');
     marcCompilerAssertContains('FROM marctab.mt856 AS marc_tag', $effective['sql'], 'The selected MARC table must be resolved by tag.');

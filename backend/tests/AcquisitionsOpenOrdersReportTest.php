@@ -4,11 +4,11 @@ require_once __DIR__ . '/../services/CatalogingReportCompilerService.php';
 require_once __DIR__ . '/../services/ReportExecutionContractService.php';
 require_once __DIR__ . '/../services/SqlBuilderService.php';
 require_once __DIR__ . '/../services/FolioSchemaService.php';
+require_once __DIR__ . '/../services/LdpSqlPolicyService.php';
 
 use app\models\ReportTemplate;
 use app\services\CatalogingReportCompilerService;
 use app\services\ReportExecutionContractService;
-use app\services\SqlBuilderService;
 
 function acquisitionsOpenOrdersAssert($condition, string $message): void
 {
@@ -90,8 +90,7 @@ acquisitionsOpenOrdersAssert(strpos($chosen['sql'], 'invoice.invoice_lines__t') 
 acquisitionsOpenOrdersAssert($chosen['marcTag'] === 'open-orders', 'Use the governed open-orders report filename context.');
 acquisitionsOpenOrdersAssert($chosen['location']['name'] === 'SC' && $chosen['location']['code'] === 'SC', 'Return the selected acquisitions unit as export context.');
 ReportExecutionContractService::assertStaticExportSql($chosen['sql'], ['fetchRowLimit' => 100001]);
-SqlBuilderService::validateSafety($chosen['sql']);
-SqlBuilderService::validateTablePolicy($chosen['sql']);
+\app\services\LdpSqlPolicyService::validateExportSql($chosen['sql'], $chosen['sql']);
 $contract = ReportExecutionContractService::fromReport($report, [
     'exportKind' => 'worklist', 'marcTag' => $chosen['marcTag'],
     'locationName' => $chosen['location']['name'], 'locationCode' => $chosen['location']['code'],

@@ -3,9 +3,9 @@ require_once __DIR__ . '/support/AcquisitionsOpenOrdersReportFixture.php';
 require_once __DIR__ . '/support/GiftReportsMigrationFixture.php';
 require_once __DIR__ . '/../services/SqlBuilderService.php';
 require_once __DIR__ . '/../services/FolioSchemaService.php';
+require_once __DIR__ . '/../services/LdpSqlPolicyService.php';
 
 use app\models\ReportTemplate;
-use app\services\SqlBuilderService;
 
 function giftReportsAssert($condition, string $message): void
 {
@@ -89,8 +89,7 @@ foreach ([
 }
 
 foreach ([$oneTime, $ongoing] as $definition) {
-    SqlBuilderService::validateSafety((string) $definition['sql_template']);
-    SqlBuilderService::validateTablePolicy((string) $definition['sql_template']);
+    \app\services\LdpSqlPolicyService::validateExportSql($definition['sql_template'], $definition['sql_template']);
 }
 
 $report = new ReportTemplate();
@@ -100,8 +99,10 @@ $report->default_limit = $oneTime['default_limit'];
 $apiParameters = $report->toDetailArray()['parameters'];
 giftReportsAssert(preg_match('/^\d{4}-\d{2}-\d{2}$/', $apiParameters[0]['resolvedDefault'] ?? '') === 1, 'Expose resolved dates to the API instead of macro tokens.');
 $bound = $report->bindParams([]);
+\app\services\LdpSqlPolicyService::validateExportSql($bound['sql'], $bound['sql']);
 giftReportsAssert($bound['params'][':startDate'] === $apiParameters[0]['resolvedDefault'] && $bound['params'][':endDate'] === $apiParameters[1]['resolvedDefault'], 'Bind omitted dates using the same resolved API defaults.');
 $explicit = $report->bindParams(['startDate' => '2024-07-01', 'endDate' => '2025-06-30']);
+\app\services\LdpSqlPolicyService::validateExportSql($explicit['sql'], $explicit['sql']);
 giftReportsAssert($explicit['params'][':startDate'] === '2024-07-01' && $explicit['params'][':endDate'] === '2025-06-30', 'Pass explicit report dates through unchanged.');
 $malformed = $report->bindParams(['startDate' => 'not-a-date', 'endDate' => '2024-07-01']);
 giftReportsAssert($malformed['params'][':startDate'] === 'not-a-date', 'Leave malformed dates to the existing PostgreSQL cast error.');
