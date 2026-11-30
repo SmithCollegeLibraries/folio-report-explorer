@@ -6,6 +6,7 @@ use Yii;
 use yii\console\Controller;
 use app\models\QueryJob;
 use app\services\DatabaseRetryService;
+use app\services\LdpSqlPolicyService;
 use app\services\LocalReportSqlService;
 use app\services\QueryJobCancellationService;
 use app\services\ReportExecutionContractService;
@@ -181,7 +182,6 @@ class QueryWorkerController extends Controller
         $startTime = microtime(true);
 
         try {
-            // Check if job was cancelled while we were claiming it
             if ($this->isCancellationRequested($job)) {
                 $this->finishCancellation($job, 'before execution');
                 return;
@@ -192,17 +192,18 @@ class QueryWorkerController extends Controller
                 $dataSource = 'folio';
             }
 
-            // --- Composite report: run primary against FOLIO, secondary against MySQL, merge ---
             if ($dataSource === 'composite') {
                 $this->executeCompositeJob($job, $startTime);
                 return;
             }
 
             $params = $job->getDecodedParams();
-            if ($dataSource === 'local') $rows = LocalReportSqlService::queryAll($job->sql_text, $params);
+            $sql = $job->sql_text;
+            if ($dataSource === 'local') $rows = LocalReportSqlService::queryAll($sql, $params);
             else {
+                LdpSqlPolicyService::validate($sql);
                 $db = Yii::$app->folioDb;
-                $runQuery = function () use ($db, $job, $params) {
+                $runQuery = function () use ($db, $job, $params, $sql) {
                     $transaction = $db->beginTransaction();
                     try {
                         $db->createCommand("SET TRANSACTION READ ONLY")->execute();
@@ -210,7 +211,6 @@ class QueryWorkerController extends Controller
                             "SELECT set_config('application_name', :application_name, true)",
                             [':application_name' => QueryJobCancellationService::applicationName($job->id)]
                         )->queryScalar();
-                        // Store Postgres backend PID so cancel endpoint can issue pg_cancel_backend()
                         if ($job->hasAttribute('pg_backend_pid')) {
                             $pidRow = $db->createCommand('SELECT pg_backend_pid()')->queryOne();
                             if ($pidRow !== false) {
@@ -226,7 +226,7 @@ class QueryWorkerController extends Controller
                             throw new \RuntimeException('Query cancellation requested.');
                         }
 
-                        $command = $db->createCommand($job->sql_text);
+                        $command = $db->createCommand($sql);
                         foreach ($params as $key => $value) {
                             $command->bindValue($key, $value);
                         }
@@ -252,7 +252,6 @@ class QueryWorkerController extends Controller
                 $rows = DatabaseRetryService::runWithReconnectRetry($db, $runQuery, 'query-worker.execute_job.folio');
             }
 
-            // Check if the job was cancelled while the query was running
             if ($this->isCancellationRequested($job)) {
                 $this->finishCancellation($job, 'during execution');
                 return;
@@ -272,7 +271,6 @@ class QueryWorkerController extends Controller
             $job->markCompleted($columns, $rows, $executionTime, $truncated);
             \app\services\WorkerOutput::stdout("Job {$job->id} completed: {$job->row_count} rows in {$executionTime}ms\n");
 
-            // Also log to query_log for history
             $this->logQuery($job);
 
         } catch (\Throwable $e) {
@@ -285,7 +283,6 @@ class QueryWorkerController extends Controller
             $job->markFailed($e->getMessage(), $executionTime);
             \app\services\WorkerOutput::stderr("Job {$job->id} failed: {$e->getMessage()}\n");
 
-            // Log the failure too
             $this->logQuery($job);
         }
     }
@@ -308,7 +305,9 @@ class QueryWorkerController extends Controller
                 return;
             }
 
-            // Decode metadata carrying composite_config + bound params
+            $sql = $job->sql_text;
+            LdpSqlPolicyService::validate($sql);
+
             $rawMeta = $job->hasAttribute('metadata') ? $job->metadata : null;
             $meta = $rawMeta ? json_decode($rawMeta, true) : [];
             $config = $meta['composite_config'] ?? [];
@@ -325,7 +324,7 @@ class QueryWorkerController extends Controller
 
             // --- Run primary (FOLIO Postgres) ---
             $folio = Yii::$app->folioDb;
-            $runPrimary = function () use ($folio, $job, $primaryParams) {
+            $runPrimary = function () use ($folio, $job, $primaryParams, $sql) {
                 $transaction = $folio->beginTransaction();
                 try {
                     $folio->createCommand("SET TRANSACTION READ ONLY")->execute();
@@ -348,12 +347,12 @@ class QueryWorkerController extends Controller
                         throw new \RuntimeException('Query cancellation requested.');
                     }
 
-                    $cmd = $folio->createCommand($job->sql_text);
+                    $cmd = $folio->createCommand($sql);
                     foreach ($primaryParams as $key => $value) {
                         // Bind only params that appear in the primary SQL to avoid
                         // "Invalid parameter number" errors when shared params (like
                         // :fiscalYear) are present only in the secondary SQL.
-                        if (\app\services\SqlPlaceholderMatcher::containsPlaceholder($job->sql_text, $key)) {
+                        if (\app\services\SqlPlaceholderMatcher::containsPlaceholder($sql, $key)) {
                             $cmd->bindValue($key, $value);
                         }
                     }

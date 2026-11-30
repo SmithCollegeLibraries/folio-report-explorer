@@ -4043,6 +4043,14 @@ class FolioQueryController extends Controller
             return ['error' => 'Saved query has no SQL'];
         }
 
+        $sql = $sq->generated_sql;
+        try {
+            \app\services\LdpSqlPolicyService::validate($sql);
+        } catch (\app\exceptions\PolicyViolationException $exception) {
+            Yii::$app->response->statusCode = 403;
+            return ['error' => $exception->getMessage()];
+        }
+
         // For widget-gallery report queries the SQL contains named placeholders;
         // the resolved values are stored in query_definition['bound_params'].
         // Fall back to re-running bindParams if that field is absent (legacy row).
@@ -4070,7 +4078,7 @@ class FolioQueryController extends Controller
             }
         }
 
-        $job = QueryJob::createJob($sq->generated_sql, $jobParams, $sq->source ?: 'builder', 'folio');
+        $job = QueryJob::createJob($sql, $jobParams, $sq->source ?: 'builder', 'folio');
         $job->name    = $this->normalizeQueryJobName($sq->name);
         $job->user_id = $userId;
         if (!$job->save()) {

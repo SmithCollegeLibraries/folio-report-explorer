@@ -6,6 +6,7 @@ namespace {
     require_once __DIR__ . '/../services/ReportExecutionContractService.php';
     require_once __DIR__ . '/../services/FolioSchemaService.php';
     require_once __DIR__ . '/../services/SqlBuilderService.php';
+    require_once __DIR__ . '/../services/LdpSqlPolicyService.php';
     require_once __DIR__ . '/../exceptions/ReportParameterValidationException.php';
 
     function budgetYearExpenseClassAssert($condition, $message)
@@ -160,8 +161,7 @@ namespace {
     );
     budgetYearExpenseClassAssert($compiled['compositeParams'][':fiscalYear'] === '2026', 'Bind the selected year for the local allocation merge.');
     \app\services\ReportExecutionContractService::assertStaticExportSql($compiled['sql'], ['fetchRowLimit' => 100001]);
-    \app\services\SqlBuilderService::validateSafety($compiled['sql']);
-    \app\services\SqlBuilderService::validateTablePolicy($compiled['sql']);
+    \app\services\LdpSqlPolicyService::validateExportSql($compiled['sql'], $compiled['sql']);
 
     $parameters = json_decode($report->parameters, true);
     budgetYearExpenseClassAssert(

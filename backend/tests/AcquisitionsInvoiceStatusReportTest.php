@@ -18,6 +18,7 @@ namespace {
     require_once __DIR__ . '/../services/ReportExecutionContractService.php';
     require_once __DIR__ . '/../services/SqlBuilderService.php';
     require_once __DIR__ . '/../services/FolioSchemaService.php';
+    require_once __DIR__ . '/../services/LdpSqlPolicyService.php';
     require_once __DIR__ . '/../exceptions/ReportParameterValidationException.php';
 
     function acqInvoiceCheck($condition, $message)
@@ -148,8 +149,7 @@ namespace {
     ]);
     acqInvoiceCheck($contract['identifierExport']['sourceColumn'] === 'Invoice UUID', 'Expose the invoice UUID for CSV export.');
     \app\services\ReportExecutionContractService::assertStaticExportSql($report->sql_template, $contract);
-    \app\services\SqlBuilderService::validateSafety($compiled['sql']);
-    \app\services\SqlBuilderService::validateTablePolicy($compiled['sql']);
+    \app\services\LdpSqlPolicyService::validateExportSql($compiled['sql'], $compiled['sql']);
 
     $pdo = new \PDO('sqlite::memory:');
     $pdo->setAttribute(\PDO::ATTR_ERRMODE, \PDO::ERRMODE_EXCEPTION);

@@ -14,6 +14,9 @@ namespace yii\db {
 namespace {
     require_once __DIR__ . '/../models/ReportTemplate.php';
     require_once __DIR__ . '/../services/CatalogingMarcFieldFinderService.php';
+    require_once __DIR__ . '/../services/FolioSchemaService.php';
+    require_once __DIR__ . '/../services/SqlBuilderService.php';
+    require_once __DIR__ . '/../services/LdpSqlPolicyService.php';
 
     use app\exceptions\ReportParameterValidationException;
     use app\models\ReportTemplate;
@@ -184,6 +187,7 @@ namespace {
     $db = new FinderCompilerFakeDb();
     $report = finderCompilerReport();
     $compiled = CatalogingMarcFieldFinderService::build($report, finderCompilerInputs(), $db);
+    \app\services\LdpSqlPolicyService::validateExportSql($compiled['sql'], $compiled['sql']);
 
     finderCompilerSame(2, substr_count($compiled['sql'], 'marctab.mt035'), 'Both MARC table tokens must resolve to the same selected relation.');
     finderCompilerSame(1, substr_count($compiled['sql'], 'FROM inventory.item__t item'), 'Exactly one location fragment must be resolved.');

@@ -1,6 +1,9 @@
 <?php
 require_once __DIR__ . '/support/HoldingslessReportFixture.php';
 require_once __DIR__ . '/../services/CatalogingReportCompilerService.php';
+require_once __DIR__ . '/../services/FolioSchemaService.php';
+require_once __DIR__ . '/../services/SqlBuilderService.php';
+require_once __DIR__ . '/../services/LdpSqlPolicyService.php';
 use app\services\CatalogingReportCompilerService;
 use app\services\ReportExecutionContractService;
 require_once __DIR__ . '/../services/ReportExecutionContractService.php';
@@ -17,6 +20,7 @@ $compile = static function ($overrides = []) use ($report, $db, $base) {
     return CatalogingReportCompilerService::build($report, array_replace($base, $overrides), $db);
 };
 $compiled = $compile(['ownershipCode' => 'sm', 'excluded035Prefixes' => ' (SMHASLKR), (SMISLKR) ']);
+\app\services\LdpSqlPolicyService::validateExportSql($compiled['sql'], $compiled['sql']);
 checkHoldingsless($compiled['params'][':ownershipCode'] === 'SM', 'Normalize ownership code.');
 checkHoldingsless($compiled['params'][':excluded035Prefixes'] === '(SMHASLKR),(SMISLKR)', 'Normalize prefix separators.');
 foreach ([['ownershipCode' => 'SC'], ['suppressionMode' => 'unsuppressed'], ['excluded035Prefixes' => 'a,,b'], ['excluded035Prefixes' => ['x']]] as $invalid) {

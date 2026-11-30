@@ -714,6 +714,57 @@ reportRunIntegrationCase('saved report refresh uses the current definition after
     reportRunIntegrationAssertSame('previous-job', Yii::$app->db->createCommand(
         'SELECT last_job_id FROM saved_queries WHERE id = :id', [':id' => $blockedSavedId]
     )->queryScalar(), 'A policy failure leaves last_job_id untouched.');
+
+    $legacyDefinition = ['report_template_id' => $reportId, 'params' => ['term' => 'synthetic']];
+    Yii::$app->db->createCommand()->insert('saved_queries', [
+        'user_id' => 11,
+        'name' => 'Legacy blocked query',
+        'description' => '',
+        'query_definition' => json_encode($legacyDefinition),
+        'generated_sql' => 'SELECT "marker SQLSTATE[08006]" FROM users.users__t',
+        'source' => 'report',
+        'last_job_id' => 'previous-job',
+        'created_at' => '2026-11-01 10:00:00',
+        'updated_at' => '2026-11-02 10:00:00',
+    ])->execute();
+    $legacyBlockedId = (int) Yii::$app->db->getLastInsertID();
+    $legacyBefore = Yii::$app->db->createCommand(
+        'SELECT query_definition, last_job_id, created_at, updated_at FROM saved_queries WHERE id = :id',
+        [':id' => $legacyBlockedId]
+    )->queryOne();
+    $jobsBefore = (int) Yii::$app->db->createCommand('SELECT COUNT(*) FROM query_jobs')->queryScalar();
+    Yii::$app->user->setIdentity(new ReportReplayTestIdentity(11, false));
+    Yii::$app->response->statusCode = 200;
+    $legacyBlocked = $controller->actionDashboardRefresh($legacyBlockedId);
+    $legacyAfter = Yii::$app->db->createCommand(
+        'SELECT query_definition, last_job_id, created_at, updated_at FROM saved_queries WHERE id = :id',
+        [':id' => $legacyBlockedId]
+    )->queryOne();
+    reportRunIntegrationAssertSame(403, Yii::$app->response->statusCode, 'A blocked legacy query returns 403.');
+    reportRunIntegrationAssertSame('This query is blocked by reporting data policy.', $legacyBlocked['error'] ?? null, 'A blocked legacy query returns the fixed message.');
+    reportRunIntegrationAssertSame($jobsBefore, (int) Yii::$app->db->createCommand('SELECT COUNT(*) FROM query_jobs')->queryScalar(), 'A blocked legacy query queues no job.');
+    reportRunIntegrationAssertSame($legacyBefore, $legacyAfter, 'A blocked legacy query is rejected before backfill or saved-row updates.');
+
+    foreach ([['saver', 11, 11], ['another user', 5, 7]] as $index => $ownerCase) {
+        list($label, $ownerId, $currentUserId) = $ownerCase;
+        Yii::$app->db->createCommand()->insert('saved_queries', [
+            'user_id' => $ownerId,
+            'name' => 'Allowed named query ' . $index,
+            'description' => '',
+            'query_definition' => json_encode(['report_template_id' => $reportId, 'params' => ['term' => 'value-' . $index]]),
+            'generated_sql' => 'SELECT :term AS result',
+            'source' => 'report',
+            'last_job_id' => 'previous-job',
+        ])->execute();
+        $allowedId = (int) Yii::$app->db->getLastInsertID();
+        Yii::$app->user->setIdentity(new ReportReplayTestIdentity($currentUserId, false));
+        Yii::$app->response->statusCode = 200;
+        $allowed = $controller->actionDashboardRefresh($allowedId);
+        reportRunIntegrationAssertSame(202, Yii::$app->response->statusCode, 'An allowed query refreshes for the ' . $label . '.');
+        $allowedJob = Yii::$app->db->createCommand('SELECT * FROM query_jobs WHERE id = :id', [':id' => $allowed['jobId']])->queryOne();
+        reportRunIntegrationAssertSame('SELECT :term AS result', $allowedJob['sql_text'], 'Keep named SQL placeholders for the ' . $label . '.');
+        reportRunIntegrationAssertSame([':term' => 'value-' . $index], json_decode($allowedJob['params'], true), 'Bind named values for the ' . $label . '.');
+    }
 });
 
 reportRunIntegrationCase('a global report refresh belongs to and is readable by the refreshing user', function () use ($controller, $insertReport, $runtimeRoot) {
@@ -885,6 +936,30 @@ reportRunIntegrationCase('actionReportRun truncates a long title through the exi
     );
     reportRunIntegrationAssertSame(240, strlen($name), 'Use the query-job display-name length limit.');
     reportRunIntegrationAssertSame('...', substr($name, -3), 'Use the normalizer ellipsis truncation.');
+});
+
+reportRunIntegrationCase('expense monitor query retains its table and export policy checks', function () use ($controller) {
+    Yii::$app->db->createCommand('CREATE TABLE user_expense_monitors (user_id INTEGER, expense_class_code TEXT)')->execute();
+    Yii::$app->db->createCommand()->insert('user_expense_monitors', [
+        'user_id' => 31,
+        'expense_class_code' => 'SYNTHETIC-CODE',
+    ])->execute();
+    Yii::$app->user->setIdentity(new ReportReplayTestIdentity(31, false));
+    Yii::$app->request->setBodyParams([]);
+    Yii::$app->response->statusCode = 200;
+    $result = $controller->actionExpenseMonitorRefresh();
+    reportRunIntegrationAssertSame(202, Yii::$app->response->statusCode, 'The synthetic monitored code queues a composite query.');
+
+    $job = \app\models\QueryJob::findOne($result['jobId']);
+    $metadata = $job->getDecodedMetadata();
+    \app\services\LdpSqlPolicyService::validateExportSql($job->sql_text, $job->sql_text);
+    \app\services\LocalReportSqlService::validateSql($metadata['composite_config']['secondary_sql']);
+
+    $exportWorker = new \app\commands\ExportWorkerController('export-worker', Yii::$app);
+    $prepareExportSql = new ReflectionMethod($exportWorker, 'prepareExportSql');
+    $prepareExportSql->setAccessible(true);
+    $exportSql = $prepareExportSql->invoke($exportWorker, $job, 99);
+    \app\services\LdpSqlPolicyService::validateExportSql($job->sql_text, $exportSql);
 });
 
 putenv('LOCAL_REPORT_DB_USER=');

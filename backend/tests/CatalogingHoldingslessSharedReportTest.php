@@ -5,6 +5,7 @@ require_once __DIR__ . '/../services/CatalogingReportCompilerService.php';
 require_once __DIR__ . '/../services/ReportExecutionContractService.php';
 require_once __DIR__ . '/../services/FolioSchemaService.php';
 require_once __DIR__ . '/../services/SqlBuilderService.php';
+require_once __DIR__ . '/../services/LdpSqlPolicyService.php';
 require_once __DIR__ . '/../exceptions/ReportParameterValidationException.php';
 
 function sharedRecordAssert($condition, string $message): void
@@ -198,8 +199,7 @@ foreach ([['owner:SM', ''], ['owner:SM', $ids[0]], ['campus:SC', ''], ['campus:S
     sharedRecordAssert($placeholders === $keys && array_values($counts) === [1, 1, 1, 1, 1], 'Every SQL placeholder appears exactly once and matches its binding.');
 }
 
-app\services\SqlBuilderService::validateSafety($defaults['sql']);
-app\services\SqlBuilderService::validateTablePolicy($defaults['sql']);
+app\services\LdpSqlPolicyService::validateExportSql($defaults['sql'], $defaults['sql']);
 app\services\ReportExecutionContractService::assertStaticExportSql($defaults['sql'], ['fetchRowLimit' => 100001]);
 
 $decodedReport = clone $report;

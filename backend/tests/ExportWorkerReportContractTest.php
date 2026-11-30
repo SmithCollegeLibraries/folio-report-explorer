@@ -298,9 +298,16 @@ exportContractAssertTrue($readOnlyEvents[0] < $reportPrepareEvents[0], 'The firs
 exportContractAssertTrue($readOnlyEvents[1] < $reportPrepareEvents[1], 'The retry must set read-only before preparing the report SQL.');
 
 $folioDb->events = [];
-$writeJob = runFolioExportJob('folio-export-write-attempt', "INSERT INTO query_jobs (id) VALUES ('blocked-write')");
-exportContractAssertSame('failed', $writeJob->status, 'A write through the FOLIO export path must be rejected.');
-exportContractAssertTrue(strpos((string) $writeJob->error_message, 'write rejected by read-only session state') !== false, 'The fake FOLIO connection must reject writes based on the session state set by the worker.');
+$blockedExport = runFolioExportJob(
+    'folio-export-policy-block',
+    'SELECT "marker SQLSTATE[08006]" FROM users.users__t'
+);
+exportContractAssertSame('failed', $blockedExport->status, 'A blocked FOLIO export must fail.');
+exportContractAssertSame('This query is blocked by reporting data policy.', $blockedExport->error_message, 'A blocked FOLIO export uses the fixed message.');
+exportContractAssertSame(0, $blockedExport->row_count, 'A blocked FOLIO export publishes no rows.');
+exportContractAssertSame(null, $blockedExport->export_file_path, 'A blocked FOLIO export publishes no file path.');
+exportContractAssertSame([], $folioDb->events, 'A blocked FOLIO export makes no FOLIO calls.');
+exportContractAssertSame(false, is_file($exportWorkerContractRoot . '/exports/folio-export-policy-block.csv'), 'A blocked FOLIO export leaves no file.');
 
 $worker = new ExportWorkerController('export-worker', Yii::$app);
 $prepareExportSql = new ReflectionMethod($worker, 'prepareExportSql');

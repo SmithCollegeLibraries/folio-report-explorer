@@ -16,14 +16,39 @@ use yii\db\Connection;
 
 class LocalReportCompositeFolioConnection extends Connection
 {
+    public $events = [];
+    public $failSql = null;
+    public $changeJobSql = null;
+
     public function createCommand($sql = null, $params = [])
     {
+        if (is_string($sql)) {
+            $this->events[] = $sql;
+        }
         if (is_string($sql) && strpos($sql, 'SELECT set_config(') === 0) {
             $sql = 'SELECT :application_name';
         } elseif (is_string($sql) && trim($sql) === 'SET TRANSACTION READ ONLY') {
+            if ($this->changeJobSql !== null) {
+                Yii::$app->db->createCommand()->update(
+                    'query_jobs',
+                    ['sql_text' => $this->changeJobSql[1]],
+                    ['id' => $this->changeJobSql[0]]
+                )->execute();
+                $this->changeJobSql = null;
+            }
             $sql = 'SELECT 1';
         }
+        if (is_string($sql) && $sql === $this->failSql) {
+            $this->failSql = null;
+            throw new PDOException('SQLSTATE[08006]: connection failure');
+        }
         return parent::createCommand($sql, $params);
+    }
+
+    public function beginTransaction($isolationLevel = null)
+    {
+        $this->events[] = 'BEGIN';
+        return parent::beginTransaction($isolationLevel);
     }
 }
 
@@ -201,6 +226,85 @@ $executeComposite->invoke($worker, $compositeJob, microtime(true));
 $compositeJob->refresh();
 localReportWorkerAssertSame('completed', $compositeJob->status, 'Composite jobs complete.');
 localReportWorkerAssertSame(25.0, (float) ($compositeJob->getDecodedRows()[0]['Allocation'] ?? 0), 'Composite secondary SQL uses localReportDb and merges its result.');
+
+$folioDb = Yii::$app->folioDb;
+$policySql = 'SELECT "marker SQLSTATE[08006]" FROM users.users__t';
+$blockedJob = QueryJob::createJob($policySql, [], 'manual', 'folio');
+$blockedJob->id = 'worker-blocked-folio';
+$blockedJob->data_source = '';
+$blockedJob->status = 'running';
+$blockedJob->save(false);
+$folioDb->events = [];
+$executeJob->invoke($worker, $blockedJob);
+$blockedJob->refresh();
+localReportWorkerAssertSame('failed', $blockedJob->status, 'A queued job with a blank data source uses the FOLIO policy check.');
+localReportWorkerAssertSame('This query is blocked by reporting data policy.', $blockedJob->error_message, 'A blocked query gets the fixed failure message.');
+localReportWorkerAssertSame([], $blockedJob->getDecodedRows(), 'A blocked query publishes no rows.');
+localReportWorkerAssertSame([], $folioDb->events, 'A blocked query makes no FOLIO calls.');
+
+$blockedComposite = QueryJob::createJob($policySql, [], 'report', 'composite', [
+    'composite_config' => [
+        'secondary_sql' => 'SELECT 1 AS id',
+        'merge_key' => ['primary' => 'id', 'secondary' => 'id'],
+    ],
+]);
+$blockedComposite->id = 'worker-blocked-composite';
+$blockedComposite->status = 'running';
+$blockedComposite->save(false);
+$folioDb->events = [];
+$executeJob->invoke($worker, $blockedComposite);
+$blockedComposite->refresh();
+localReportWorkerAssertSame('failed', $blockedComposite->status, 'A blocked composite primary fails the job.');
+localReportWorkerAssertSame('This query is blocked by reporting data policy.', $blockedComposite->error_message, 'Composite policy failures use the fixed message.');
+localReportWorkerAssertSame([], $folioDb->events, 'A blocked composite primary makes no FOLIO calls.');
+Yii::$app->localReportDb->open();
+Yii::$app->localReportDb->createCommand('CREATE TABLE route_marker (value TEXT NOT NULL)')->execute();
+Yii::$app->localReportDb->createCommand("INSERT INTO route_marker (value) VALUES ('local')")->execute();
+
+$querySql = "SELECT 'original' AS value";
+$changedJob = QueryJob::createJob($querySql, [], 'manual', 'folio');
+$changedJob->id = 'worker-snapshotted-sql';
+$changedJob->status = 'running';
+$changedJob->save(false);
+$folioDb->events = [];
+$folioDb->changeJobSql = [$changedJob->id, $policySql];
+$executeJob->invoke($worker, $changedJob);
+$changedJob->refresh();
+localReportWorkerAssertSame('completed', $changedJob->status, 'An allowed query completes after its queued SQL changes.');
+localReportWorkerAssertSame('original', $changedJob->getDecodedRows()[0]['value'] ?? null, 'The worker executes the SQL captured before the job refresh.');
+localReportWorkerAssertSame(true, in_array($querySql, $folioDb->events, true), 'The captured SQL reaches FOLIO.');
+localReportWorkerAssertSame(false, in_array($policySql, $folioDb->events, true), 'Changed blocked SQL does not reach FOLIO.');
+
+foreach ([
+    ['worker-query-retry', false],
+    ['worker-composite-retry', true],
+] as $retryCase) {
+    list($retryId, $composite) = $retryCase;
+    $retrySql = "SELECT 'retry' AS value";
+    $metadata = $composite ? [
+        'composite_config' => [
+            'secondary_sql' => 'SELECT 1 AS id',
+            'merge_key' => ['primary' => 'value', 'secondary' => 'id'],
+        ],
+    ] : null;
+    $retryJob = QueryJob::createJob($retrySql, [], 'manual', $composite ? 'composite' : 'folio', $metadata);
+    $retryJob->id = $retryId;
+    $retryJob->status = 'running';
+    $retryJob->save(false);
+    $folioDb->events = [];
+    $folioDb->failSql = $retrySql;
+    $executeJob->invoke($worker, $retryJob);
+    $retryJob->refresh();
+    $readOnlyCount = count(array_filter($folioDb->events, function ($event) {
+        return trim($event) === 'SET TRANSACTION READ ONLY';
+    }));
+    $sqlCount = count(array_filter($folioDb->events, function ($event) use ($retrySql) {
+        return $event === $retrySql;
+    }));
+    localReportWorkerAssertSame('completed', $retryJob->status, 'FOLIO query retries complete for ' . $retryId . '.');
+    localReportWorkerAssertSame(2, $readOnlyCount, 'Every retry sets the transaction read-only for ' . $retryId . '.');
+    localReportWorkerAssertSame(2, $sqlCount, 'Every retry uses the same checked SQL for ' . $retryId . '.');
+}
 
 $exportJob = QueryJob::createJob('SELECT value FROM route_marker', [], 'report', 'local');
 $exportJob->id = 'worker-local-export-route';
