@@ -41,17 +41,26 @@ class SeedReportPolicyJob extends QueryJob
 function seedReportPolicyDecode(string $value): string
 {
     $value = str_replace("''", "'", $value);
-    return preg_replace_callback('/\\\\(.)/s', function ($matches) {
-        switch ($matches[1]) {
-            case '0': return "\0";
-            case 'b': return "\x08";
-            case 'n': return "\n";
-            case 'r': return "\r";
-            case 't': return "\t";
-            case 'Z': return "\x1a";
-            default: return $matches[1];
+    $decoded = '';
+    $length = strlen($value);
+    for ($index = 0; $index < $length; $index++) {
+        if ($value[$index] !== '\\' || $index + 1 >= $length) {
+            $decoded .= $value[$index];
+            continue;
         }
-    }, $value);
+
+        $index++;
+        switch ($value[$index]) {
+            case '0': $decoded .= "\0"; break;
+            case 'b': $decoded .= "\x08"; break;
+            case 'n': $decoded .= "\n"; break;
+            case 'r': $decoded .= "\r"; break;
+            case 't': $decoded .= "\t"; break;
+            case 'Z': $decoded .= "\x1a"; break;
+            default: $decoded .= $value[$index]; break;
+        }
+    }
+    return $decoded;
 }
 
 function seedReportPolicyAssertSame($expected, $actual, string $message): void
@@ -62,23 +71,124 @@ function seedReportPolicyAssertSame($expected, $actual, string $message): void
     }
 }
 
+function seedReportPolicyFail(string $message): void
+{
+    fwrite(STDERR, "FAIL: {$message}\n");
+    exit(1);
+}
+
+function seedReportPolicyParseValues(string $statement, int $statementNumber): array
+{
+    $valuesOffset = strpos($statement, 'VALUES');
+    $rowStart = $valuesOffset === false ? false : strpos($statement, '(', $valuesOffset + 6);
+    if ($rowStart === false) {
+        seedReportPolicyFail("Report statement {$statementNumber} has no VALUES row.");
+    }
+
+    $values = [];
+    $length = strlen($statement);
+    $offset = $rowStart + 1;
+    for ($field = 0; $field < 8; $field++) {
+        while ($offset < $length && ctype_space($statement[$offset])) {
+            $offset++;
+        }
+        if ($offset >= $length || $statement[$offset] === ')') {
+            seedReportPolicyFail("Report statement {$statementNumber} has fewer than eight values.");
+        }
+
+        $quoted = $statement[$offset] === "'";
+        if ($quoted) {
+            $offset++;
+            $value = '';
+            $closed = false;
+            while ($offset < $length) {
+                $character = $statement[$offset];
+                if ($character === '\\' && $offset + 1 < $length) {
+                    $value .= $character . $statement[$offset + 1];
+                    $offset += 2;
+                    continue;
+                }
+                if ($character === "'") {
+                    if ($offset + 1 < $length && $statement[$offset + 1] === "'") {
+                        $value .= "''";
+                        $offset += 2;
+                        continue;
+                    }
+                    $offset++;
+                    $closed = true;
+                    break;
+                }
+                $value .= $character;
+                $offset++;
+            }
+            if (!$closed) {
+                seedReportPolicyFail("Report statement {$statementNumber} has an unterminated string value.");
+            }
+        } else {
+            $valueStart = $offset;
+            while ($offset < $length && $statement[$offset] !== ',' && $statement[$offset] !== ')') {
+                $offset++;
+            }
+            $value = trim(substr($statement, $valueStart, $offset - $valueStart));
+            if ($value === '') {
+                seedReportPolicyFail("Report statement {$statementNumber} has an empty scalar value.");
+            }
+        }
+        $values[] = ['quoted' => $quoted, 'value' => $value];
+
+        while ($offset < $length && ctype_space($statement[$offset])) {
+            $offset++;
+        }
+        if ($field < 7 && $offset < $length && $statement[$offset] === ',') {
+            $offset++;
+            continue;
+        }
+        if ($field === 7 && $offset < $length
+            && ($statement[$offset] === ',' || $statement[$offset] === ')')) {
+            return $values;
+        }
+        seedReportPolicyFail("Report statement {$statementNumber} has an invalid VALUES separator.");
+    }
+
+    return $values;
+}
+
+function seedReportPolicyStringValue(array $values, int $index, int $statementNumber): string
+{
+    if (!isset($values[$index]) || !$values[$index]['quoted']) {
+        seedReportPolicyFail("Report statement {$statementNumber} is missing string value {$index}.");
+    }
+    return seedReportPolicyDecode($values[$index]['value']);
+}
+
 $seedSql = file_get_contents(__DIR__ . '/../../mysql/seed_reports.sql');
-$pattern = <<<'REGEX'
-/REPLACE INTO `report_templates`.*?VALUES\s*\(\s*(\d+)\s*,\s*'((?:\\.|''|[^'])*)'\s*,\s*'((?:\\.|''|[^'])*)'\s*,\s*'((?:\\.|''|[^'])*)'\s*,\s*'((?:\\.|''|[^'])*)'\s*,\s*'((?:\\.|''|[^'])*)'\s*,\s*'((?:\\.|''|[^'])*)'\s*,\s*(\d+)/s
-REGEX;
-preg_match_all($pattern, $seedSql, $matches, PREG_SET_ORDER);
+if (!is_string($seedSql)) {
+    seedReportPolicyFail('Could not read the baseline SQL report templates.');
+}
+$statements = explode('REPLACE INTO `report_templates`', $seedSql);
+array_shift($statements);
+$matches = [];
+foreach ($statements as $index => $statement) {
+    $matches[] = seedReportPolicyParseValues($statement, $index + 1);
+}
 seedReportPolicyAssertSame(12, count($matches), 'Read every baseline SQL report template.');
 
 $worker = (new ReflectionClass(ExportWorkerController::class))->newInstanceWithoutConstructor();
 $prepareExportSql = new ReflectionMethod(ExportWorkerController::class, 'prepareExportSql');
 $prepareExportSql->setAccessible(true);
 
-foreach ($matches as $match) {
+foreach ($matches as $index => $match) {
+    $statementNumber = $index + 1;
+    if (!isset($match[0], $match[1], $match[5], $match[6], $match[7])
+        || $match[0]['quoted'] || !$match[1]['quoted'] || !$match[5]['quoted']
+        || !$match[6]['quoted'] || $match[7]['quoted']) {
+        seedReportPolicyFail("Report statement {$statementNumber} does not have the expected values.");
+    }
     $report = new SeedReportPolicyTemplate();
-    $report->slug = seedReportPolicyDecode($match[2]);
-    $report->sql_template = seedReportPolicyDecode($match[6]);
-    $report->parameters = seedReportPolicyDecode($match[7]);
-    $report->default_limit = (int) $match[8];
+    $report->slug = seedReportPolicyStringValue($match, 1, $statementNumber);
+    $report->sql_template = seedReportPolicyStringValue($match, 5, $statementNumber);
+    $report->parameters = seedReportPolicyStringValue($match, 6, $statementNumber);
+    $report->default_limit = (int) $match[7]['value'];
     $bound = $report->bindParams([]);
     $job = new SeedReportPolicyJob();
     $job->sql = $bound['sql'];
