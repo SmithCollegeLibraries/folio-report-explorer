@@ -40,6 +40,7 @@ type QueryMemoryTarget = {
 type QueryExecutionRequest = {
   requestId: number;
   sql: string;
+  result: NlResponse;
   dataSource?: 'folio' | 'local';
   nlPrompt?: string;
   options?: {
@@ -681,6 +682,8 @@ export function buildGeneratedQuerySubmitOptions(
   };
 }
 
+export const getQuestionForResult = (history: { prompt: string; result: NlResponse }[], result: NlResponse | null, prompt: string) => history.find((entry) => entry.result === result)?.prompt || prompt;
+
 export default function Ask() {
   const toast = useToast();
   const [searchParams] = useSearchParams();
@@ -698,6 +701,7 @@ export default function Ask() {
   const [history, setHistory] = useState<
     { prompt: string; result: NlResponse }[]
   >([]);
+  const questionForResult = getQuestionForResult(history, nlResult, prompt);
   const [workspaceSplit, setWorkspaceSplit] = useState<number>(() => {
     const stored = Number(localStorage.getItem(ASK_WORKSPACE_SPLIT_STORAGE_KEY));
     return clampAskWorkspaceSplit(Number.isFinite(stored) && stored > 0 ? stored : ASK_WORKSPACE_DEFAULT_SPLIT);
@@ -866,6 +870,7 @@ export default function Ask() {
     execMut.mutate({
       requestId: ++executionRequestSequence.current,
       sql: result.sql,
+      result,
       dataSource: result.dataSource || 'folio',
       nlPrompt: questionText,
       options: buildGeneratedQuerySubmitOptions(
@@ -889,7 +894,9 @@ export default function Ask() {
         setActiveJobId(data.jobId);
       }
       if (data.generationId) {
-        setNlResult((current) => current ? { ...current, generationId: data.generationId } : current);
+        const updatedResult = { ...variables.result, generationId: data.generationId };
+        setHistory((current) => current.map((entry) => entry.result === variables.result ? { ...entry, result: updatedResult } : entry));
+        setNlResult((current) => current === variables.result ? updatedResult : current);
       }
       if (variables.options?.queryReuse && data.generationId && data.jobId) {
         recordMemorySignal('rerun', data.generationId, data.jobId);
@@ -969,7 +976,7 @@ export default function Ask() {
         queryDefinition: {},
         generatedSql: nlResult?.sql,
         source: 'nl',
-        nlPrompt: history[0]?.prompt || prompt,
+        nlPrompt: questionForResult,
       }),
     onSuccess: (data) => {
       setSaveOpen(false);
@@ -985,7 +992,7 @@ export default function Ask() {
   const correctionMut = useMutation({
     mutationFn: () =>
       submitCorrection({
-        prompt: history[0]?.prompt || prompt,
+        prompt: questionForResult,
         originalSql: nlResult?.sql || '',
         correctedSql,
         notes: correctionNotes || undefined,
@@ -1037,7 +1044,7 @@ export default function Ask() {
     },
     onSuccess: (data) => {
       const result = normalizeAskResultProvenance(data);
-      const question = history[0]?.prompt || prompt.trim();
+      const question = questionForResult;
       setNlResult(result);
       resetJob();
       setActiveJobId(null);
@@ -1116,6 +1123,7 @@ export default function Ask() {
     execMut.mutate({
       requestId: ++executionRequestSequence.current,
       sql: reusedSql,
+      result,
       dataSource: result.dataSource || 'folio',
       nlPrompt: requestedPrompt,
       options: {
@@ -1178,6 +1186,7 @@ export default function Ask() {
     execMut.mutate({
       requestId: ++executionRequestSequence.current,
       sql: editedSql,
+      result: editedResult,
       dataSource: editedResult.dataSource || 'folio',
       nlPrompt: reuse.requestedPrompt,
       options: {
@@ -1205,7 +1214,7 @@ export default function Ask() {
 
   const handleUseSuggestion = (suggestedPrompt: string) => {
     const context = buildCurrentAskFollowUpContext(
-      history[0]?.prompt || prompt,
+      questionForResult,
       nlResult,
       results?.columns || [],
     );
@@ -1215,7 +1224,7 @@ export default function Ask() {
 
   const handleRunSuggestion = (suggestedPrompt: string) => {
     const context = buildCurrentAskFollowUpContext(
-      history[0]?.prompt || prompt,
+      questionForResult,
       nlResult,
       results?.columns || [],
     );
@@ -1225,7 +1234,7 @@ export default function Ask() {
 
   const handleStartCurrentFollowUp = () => {
     const context = buildCurrentAskFollowUpContext(
-      history[0]?.prompt || prompt,
+      questionForResult,
       nlResult,
       results?.columns || [],
     );
@@ -1273,7 +1282,7 @@ export default function Ask() {
   const handleClarificationChoice = async (option: ClarificationOption | null) => {
     if (!nlResult?.needsClarification || !nlResult.clarificationKey) return;
 
-    const originalQuestion = history[0]?.prompt || prompt.trim();
+    const originalQuestion = questionForResult;
     const freeText = option ? '' : clarificationFreeText.trim();
     if (!option && !freeText) return;
     const allowExploratory = option?.resolvedFilter?.allowExploratory === true;
@@ -1354,7 +1363,7 @@ export default function Ask() {
   const handleBatchClarificationContinue = async () => {
     if (!nlResult?.needsClarification || !nlResult.clarificationItems?.length || !allBatchItemsResolved()) return;
 
-    const originalQuestion = history[0]?.prompt || prompt.trim();
+    const originalQuestion = questionForResult;
     const choices = buildCurrentBatchChoices();
 
     await saveClarificationResolutionBestEffort(
@@ -1373,7 +1382,7 @@ export default function Ask() {
     });
   };
 
-  const anchorPrompt = history[0]?.prompt || prompt;
+  const anchorPrompt = questionForResult;
   const { suggestions: effectiveSuggestions, usingFallback: usingFallbackSuggestions } = getEffectiveAskSuggestions(
     nlResult,
     anchorPrompt,
@@ -2509,8 +2518,9 @@ export default function Ask() {
                             onClick={() => nlResult.sql && execMut.mutate({
                               requestId: ++executionRequestSequence.current,
                               sql: nlResult.sql,
+                              result: nlResult,
                               dataSource: nlResult.dataSource || 'folio',
-                              nlPrompt: history[0]?.prompt || prompt,
+                              nlPrompt: questionForResult,
                               options: buildGeneratedQuerySubmitOptions(
                                 nlResult,
                                 outputPref === 'full' ? 'file' : 'table',
@@ -2631,7 +2641,7 @@ export default function Ask() {
         <ResultsModal
           data={results}
           onClose={() => setModalOpen(false)}
-          title={history[0]?.prompt}
+          title={questionForResult}
         />
       )}
 
@@ -2654,7 +2664,7 @@ export default function Ask() {
               className="border rounded w-full px-3 py-2 mb-3 text-sm h-20 resize-none"
             />
             <div className="bg-gray-50 rounded p-2 mb-4 text-xs text-gray-500">
-              <strong>Question:</strong> {history[0]?.prompt || prompt}
+              <strong>Question:</strong> {questionForResult}
             </div>
             <div className="flex justify-end gap-2">
               <button
