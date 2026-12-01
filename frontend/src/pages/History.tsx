@@ -40,37 +40,28 @@ export default function History() {
   const {
     items, setItems, total, offset, setOffset, loading, error, setError,
     statusTab, handleTabChange, mineOnly, handleMineOnlyChange,
+    search, handleSearchChange, sourceFilter, handleSourceFilterChange,
+    appliedQuery, appliedSource, hasActiveFilter, filterLoadPending, filterLoadFailed,
     hasActive, limit, totalPages, currentPage,
     expandedErrors, toggleExpandError, load, invalidateLoads, getLatestViewParameters,
     deepLinkItem, deepLinkError, deepLinkPolled, deepLinkLoading, refreshSequence,
   } = useHistoryData(jobIdParam);
-  const historyGroups = useHistoryGroup(items as HistoryGroupListItem[], statusTab, offset, refreshSequence);
+  const historyGroups = useHistoryGroup(items as HistoryGroupListItem[], statusTab, offset, refreshSequence, appliedQuery, appliedSource);
   const [expandedSql, setExpandedSql] = useState<Set<string>>(new Set());
-  const [search, setSearch] = useState('');
-  const [sourceFilter, setSourceFilter] = useState('');
   const [indexRecLoading, setIndexRecLoading] = useState(false);
   const [indexRecError, setIndexRecError] = useState<string | null>(null);
   const [indexRecData, setIndexRecData] = useState<IndexRecommendationResponse | null>(null);
-  const filteredItems = useMemo(() => {
-    return items
-      .filter((item) => {
-        const q = search.toLowerCase();
-        if (q && !(
-          (item.name ?? '').toLowerCase().includes(q) ||
-          item.sql.toLowerCase().includes(q) ||
-          (item.runBy ?? '').toLowerCase().includes(q)
-        )) return false;
-        if (sourceFilter && item.source !== sourceFilter) return false;
-        return true;
-      });
-  }, [items, search, sourceFilter]);
   const selectableIds = useMemo(
-    () => filteredItems
+    () => items
       .filter(isDeletableHistoryItem)
       .map((i) => i.jobId),
-    [filteredItems],
+    [items],
   );
   const selection = useSelectionManager(selectableIds);
+  useEffect(() => {
+    selection.clear();
+  }, [appliedQuery, appliedSource, statusTab, mineOnly, selection.clear]);
+  const filteredLoadUnavailable = hasActiveFilter && (filterLoadPending || filterLoadFailed);
   const [batchDeleting, setBatchDeleting] = useState(false);
   const [confirmBatchDelete, setConfirmBatchDelete] = useState(false);
   useEffect(() => {
@@ -80,6 +71,7 @@ export default function History() {
     onCommit: (jobId, newName) => {
       setItems((prev) => prev.map((i) => i.jobId === jobId ? { ...i, name: newName || null } : i));
       setModalItem((m) => m?.jobId === jobId ? { ...m, name: newName || null } : m);
+      if (hasActiveFilter) void load();
       void historyGroups.refreshOpenGroups();
     },
     onError: (msg) => setError(msg),
@@ -188,6 +180,7 @@ export default function History() {
     setOffset,
   ]);
   const handleDeleteSelected = async () => {
+    if (filteredLoadUnavailable) return;
     const ids = selectableIds.filter((id) => selection.selectedIds.has(id));
     if (!ids.length) return;
     setBatchDeleting(true);
@@ -239,6 +232,7 @@ export default function History() {
     if (!modalItem) return;
     setItems((prev) => prev.map((i) => i.jobId === modalItem.jobId ? { ...i, name: newName || null } : i));
     setModalItem((m) => m ? { ...m, name: newName || null } : m);
+    if (hasActiveFilter) void load();
     void historyGroups.refreshOpenGroups();
   };
   const [savingItem, setSavingItem] = useState<HistoryItem | null>(null);
@@ -384,13 +378,15 @@ export default function History() {
       {/* Filters + batch actions */}
       <HistoryToolbar
         search={search}
-        onSearchChange={setSearch}
+        onSearchChange={handleSearchChange}
         sourceFilter={sourceFilter}
-        onSourceFilterChange={setSourceFilter}
+        onSourceFilterChange={handleSourceFilterChange}
         mineOnly={mineOnly}
         onMineOnlyChange={handleMineOnlyChange}
-        filteredCount={filteredItems.length}
+        matchCount={total}
+        showMatchCount={hasActiveFilter && !filterLoadPending && !filterLoadFailed}
         selectedCount={selection.selectedCount}
+        batchDeleteDisabled={filteredLoadUnavailable}
         batchDeleting={batchDeleting}
         confirmBatchDelete={confirmBatchDelete}
         onConfirmBatchDelete={() => setConfirmBatchDelete(true)}
@@ -400,7 +396,7 @@ export default function History() {
       {/* Table */}
       <HistoryTable
         items={items}
-        filteredItems={filteredItems}
+        hasActiveFilter={hasActiveFilter}
         loading={loading}
         allSelectableChecked={selection.allChecked}
         hasSelectableItems={selectableIds.length > 0}

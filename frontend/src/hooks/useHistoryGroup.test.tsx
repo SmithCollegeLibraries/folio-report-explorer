@@ -159,19 +159,43 @@ describe('useHistoryGroup expansion state', () => {
     expect(result.current.membersByGroup['stable-group-id'].items[0].jobId).toBe('refreshed-next-page');
   });
 
+  it('sends the applied search and source on initial, clamp-retry, and refresh requests', async () => {
+    vi.mocked(fetchHistoryGroup)
+      .mockResolvedValueOnce(groupResponse([], 0, 45))
+      .mockResolvedValueOnce(groupResponse([], 60, 45))
+      .mockResolvedValueOnce(groupResponse([], 40, 45))
+      .mockResolvedValueOnce(groupResponse([], 40, 45));
+    const { result } = renderHook(() => useHistoryGroup([group()], 'all', 0, 0, 'reference question', 'nl'));
+
+    await act(async () => result.current.toggleGroup(group()));
+    expect(fetchHistoryGroup).toHaveBeenLastCalledWith('representative', {
+      status: 'all', limit: 20, offset: 0, q: 'reference question', source: 'nl',
+    });
+
+    await act(async () => result.current.setGroupOffset(group(), 60));
+    expect(fetchHistoryGroup).toHaveBeenLastCalledWith('representative', {
+      status: 'all', limit: 20, offset: 40, q: 'reference question', source: 'nl',
+    });
+
+    await act(async () => result.current.refreshOpenGroups());
+    expect(fetchHistoryGroup).toHaveBeenLastCalledWith('representative', {
+      status: 'all', limit: 20, offset: 40, q: 'reference question', source: 'nl',
+    });
+  });
+
   it('drops an old filter response after the group is reopened in the new filter', async () => {
     const oldFilter = deferred<HistoryGroupResponse>();
     const newFilter = deferred<HistoryGroupResponse>();
     vi.mocked(fetchHistoryGroup).mockReturnValueOnce(oldFilter.promise).mockReturnValueOnce(newFilter.promise);
     const { result, rerender } = renderHook(
-      ({ status }) => useHistoryGroup([group()], status, 0),
-      { initialProps: { status: 'all' } },
+      ({ query }) => useHistoryGroup([group()], 'all', 0, 0, query, ''),
+      { initialProps: { query: 'old' } },
     );
     let oldRequest!: Promise<void>;
     let newRequest!: Promise<void>;
 
     act(() => { oldRequest = result.current.toggleGroup(group()); });
-    rerender({ status: 'failed' });
+    rerender({ query: 'new' });
     expect(result.current.expandedGroupIds.size).toBe(0);
     act(() => { newRequest = result.current.toggleGroup(group()); });
 

@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { checkJobStatus, fetchQueryHistory } from '../api/client';
 import { fetchHistoryItem } from '../api/history';
-import type { HistoryItem } from '../types';
+import type { HistoryItem, HistoryResponse } from '../types';
 
 const PAGE_LIMIT = 50;
 const ACTIVE_STATUSES = ['pending', 'pending_export', 'running', 'cancelling'];
@@ -10,6 +10,8 @@ export interface HistoryViewParameters {
   offset: number;
   statusTab: string;
   mineOnly: boolean;
+  q: string;
+  source: string;
 }
 
 export interface UseHistoryDataReturn {
@@ -26,6 +28,15 @@ export interface UseHistoryDataReturn {
   handleTabChange: (tab: string) => void;
   mineOnly: boolean;
   handleMineOnlyChange: (mineOnly: boolean) => void;
+  search: string;
+  handleSearchChange: (search: string) => void;
+  sourceFilter: string;
+  handleSourceFilterChange: (source: string) => void;
+  appliedQuery: string;
+  appliedSource: string;
+  hasActiveFilter: boolean;
+  filterLoadPending: boolean;
+  filterLoadFailed: boolean;
   hasActive: boolean;
   load: (silent?: boolean, onLoaded?: (total: number) => void) => Promise<void>;
   invalidateLoads: () => void;
@@ -54,6 +65,12 @@ export function useHistoryData(jobId?: string): UseHistoryDataReturn {
   const [error, setError] = useState<string | null>(null);
   const [statusTab, setStatusTab] = useState<string>('all');
   const [mineOnly, setMineOnly] = useState(false);
+  const [search, setSearchState] = useState('');
+  const [sourceFilter, setSourceFilter] = useState('');
+  const [appliedQuery, setAppliedQuery] = useState('');
+  const [appliedSource, setAppliedSource] = useState('');
+  const [filterLoadPending, setFilterLoadPending] = useState(false);
+  const [filterLoadFailed, setFilterLoadFailed] = useState(false);
   const [expandedErrors, setExpandedErrors] = useState<Set<string>>(new Set());
   const [deepLinkItem, setDeepLinkItem] = useState<HistoryItem | null>(null);
   const [deepLinkError, setDeepLinkError] = useState<string | null>(null);
@@ -61,27 +78,80 @@ export function useHistoryData(jobId?: string): UseHistoryDataReturn {
   const [deepLinkPolled, setDeepLinkPolled] = useState(false);
   const [refreshSequence, setRefreshSequence] = useState(0);
   const loadGenerationRef = useRef(0);
+  const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const deepLinkJobRef = useRef<string | undefined>(jobId);
   const deepLinkFetchedRef = useRef<string | null>(null);
   const latestViewParametersRef = useRef<HistoryViewParameters>({
     offset,
     statusTab,
     mineOnly,
+    q: appliedQuery,
+    source: appliedSource,
   });
 
-  latestViewParametersRef.current = { offset, statusTab, mineOnly };
+  latestViewParametersRef.current = { offset, statusTab, mineOnly, q: appliedQuery, source: appliedSource };
+
+  const beginViewChange = useCallback((view: HistoryViewParameters) => {
+    loadGenerationRef.current += 1;
+    setLoading(true);
+    setError(null);
+    const filtered = Boolean(view.q || view.source);
+    setFilterLoadPending(filtered);
+    setFilterLoadFailed(false);
+  }, []);
+
+  const cancelSearchDebounce = useCallback(() => {
+    if (searchTimerRef.current) clearTimeout(searchTimerRef.current);
+    searchTimerRef.current = null;
+  }, []);
+
+  const applyFilters = useCallback((nextSearch: string, nextSource: string) => {
+    const q = Array.from(nextSearch.trim()).slice(0, 200).join('');
+    const current = latestViewParametersRef.current;
+    if (current.q === q && current.source === nextSource) return;
+    const next = { ...current, q, source: nextSource, offset: 0 };
+    latestViewParametersRef.current = next;
+    beginViewChange(next);
+    setAppliedQuery(q);
+    setAppliedSource(nextSource);
+    setOffsetState(0);
+  }, [beginViewChange]);
+
+  const handleSearchChange = useCallback((nextSearch: string) => {
+    setSearchState(nextSearch);
+    cancelSearchDebounce();
+    if (nextSearch === '') {
+      applyFilters('', latestViewParametersRef.current.source);
+      return;
+    }
+    searchTimerRef.current = setTimeout(() => {
+      searchTimerRef.current = null;
+      applyFilters(nextSearch, latestViewParametersRef.current.source);
+    }, 300);
+  }, [applyFilters, cancelSearchDebounce]);
+
+  const handleSourceFilterChange = useCallback((nextSource: string) => {
+    setSourceFilter(nextSource);
+    cancelSearchDebounce();
+    applyFilters(search, nextSource);
+  }, [applyFilters, cancelSearchDebounce, search]);
+
+  useEffect(() => () => cancelSearchDebounce(), [cancelSearchDebounce]);
 
   const setOffset = useCallback<React.Dispatch<React.SetStateAction<number>>>((nextOffset) => {
     const previousOffset = latestViewParametersRef.current.offset;
     const resolvedOffset = typeof nextOffset === 'function'
       ? nextOffset(previousOffset)
       : nextOffset;
-    latestViewParametersRef.current = {
+    if (resolvedOffset === previousOffset) return;
+    const nextView = {
       ...latestViewParametersRef.current,
       offset: resolvedOffset,
     };
+    latestViewParametersRef.current = nextView;
+    beginViewChange(nextView);
     setOffsetState(resolvedOffset);
-  }, []);
+  }, [beginViewChange]);
 
   const getLatestViewParameters = useCallback(
     () => ({ ...latestViewParametersRef.current }),
@@ -91,34 +161,45 @@ export function useHistoryData(jobId?: string): UseHistoryDataReturn {
   const invalidateLoads = useCallback(() => {
     loadGenerationRef.current += 1;
     setLoading(false);
+    setFilterLoadPending(false);
   }, []);
 
   const load = useCallback(async (silent = false, onLoaded?: (total: number) => void) => {
     const generation = ++loadGenerationRef.current;
     const view = latestViewParametersRef.current;
+    const filtered = Boolean(view.q || view.source);
+    setFilterLoadPending(filtered);
+    setFilterLoadFailed(false);
     if (!silent) setLoading(true);
     try {
-      const data = await fetchQueryHistory(
-        PAGE_LIMIT,
-        view.offset,
-        view.statusTab,
-        view.mineOnly,
-      );
+      let data: HistoryResponse;
+      if (view.q && view.source) {
+        data = await fetchQueryHistory(PAGE_LIMIT, view.offset, view.statusTab, view.mineOnly, view.q, view.source);
+      } else if (view.q) {
+        data = await fetchQueryHistory(PAGE_LIMIT, view.offset, view.statusTab, view.mineOnly, view.q);
+      } else if (view.source) {
+        data = await fetchQueryHistory(PAGE_LIMIT, view.offset, view.statusTab, view.mineOnly, undefined, view.source);
+      } else {
+        data = await fetchQueryHistory(PAGE_LIMIT, view.offset, view.statusTab, view.mineOnly);
+      }
       if (generation !== loadGenerationRef.current) return;
       setItems(data.items);
       setTotal(data.total);
       setRefreshSequence((sequence) => sequence + 1);
       setError(null);
+      setFilterLoadPending(false);
       onLoaded?.(data.total);
     } catch (e: any) {
       if (generation !== loadGenerationRef.current) return;
       setError(e.response?.data?.error || 'Failed to load history');
+      setFilterLoadPending(false);
+      setFilterLoadFailed(filtered);
     } finally {
       if (generation === loadGenerationRef.current) setLoading(false);
     }
   }, []);
 
-  useEffect(() => { load(); }, [load, offset, statusTab, mineOnly]);
+  useEffect(() => { load(); }, [load, offset, statusTab, mineOnly, appliedQuery, appliedSource]);
 
   const hasActive = items.some((i) => (
     i.status === 'pending'
@@ -205,25 +286,27 @@ export function useHistoryData(jobId?: string): UseHistoryDataReturn {
   }, [deepLinkItem?.jobId]);
 
   const handleTabChange = useCallback((tab: string) => {
-    latestViewParametersRef.current = {
-      ...latestViewParametersRef.current,
-      statusTab: tab,
-      offset: 0,
-    };
+    cancelSearchDebounce();
+    applyFilters(search, sourceFilter);
+    const current = latestViewParametersRef.current;
+    const next = { ...current, statusTab: tab, offset: 0 };
+    if (current.statusTab !== tab || current.offset !== 0) beginViewChange(next);
+    latestViewParametersRef.current = next;
     setStatusTab(tab);
     setOffsetState(0);
     if (tab !== 'failed') setExpandedErrors(new Set());
-  }, []);
+  }, [applyFilters, beginViewChange, cancelSearchDebounce, search, sourceFilter]);
 
   const handleMineOnlyChange = useCallback((next: boolean) => {
-    latestViewParametersRef.current = {
-      ...latestViewParametersRef.current,
-      mineOnly: next,
-      offset: 0,
-    };
+    cancelSearchDebounce();
+    applyFilters(search, sourceFilter);
+    const current = latestViewParametersRef.current;
+    const nextView = { ...current, mineOnly: next, offset: 0 };
+    if (current.mineOnly !== next || current.offset !== 0) beginViewChange(nextView);
+    latestViewParametersRef.current = nextView;
     setMineOnly(next);
     setOffsetState(0);
-  }, []);
+  }, [applyFilters, beginViewChange, cancelSearchDebounce, search, sourceFilter]);
 
   // Auto-expand error rows when the Failed tab loads
   useEffect(() => {
@@ -251,6 +334,9 @@ export function useHistoryData(jobId?: string): UseHistoryDataReturn {
     error, setError,
     statusTab, handleTabChange,
     mineOnly, handleMineOnlyChange,
+    search, handleSearchChange, sourceFilter, handleSourceFilterChange,
+    appliedQuery, appliedSource, hasActiveFilter: Boolean(appliedQuery || appliedSource),
+    filterLoadPending, filterLoadFailed,
     hasActive,
     load, invalidateLoads, getLatestViewParameters,
     limit: PAGE_LIMIT,

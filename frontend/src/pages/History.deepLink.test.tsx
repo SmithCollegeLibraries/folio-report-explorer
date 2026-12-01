@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { checkJobStatus, fetchQueryHistory } from '../api/client';
 import { fetchHistoryItem } from '../api/history';
@@ -103,6 +103,42 @@ describe('History deep links', () => {
 
     await waitFor(() => expect(fetchHistoryItem).toHaveBeenCalledWith('empty-page-job'));
     expect(await screen.findByText(/synthetic failure/i)).toBeInTheDocument();
+  });
+
+  it('loads a deep link even when the active server search excludes it', async () => {
+    vi.useFakeTimers();
+    let resolveInitial!: (response: { items: HistoryItem[]; total: number; offset: number; limit: number }) => void;
+    const initialRequest = new Promise<{ items: HistoryItem[]; total: number; offset: number; limit: number }>((resolve) => {
+      resolveInitial = resolve;
+    });
+    vi.mocked(fetchQueryHistory)
+      .mockReturnValueOnce(initialRequest)
+      .mockResolvedValueOnce({ items: [], total: 0, offset: 0, limit: 50 });
+    vi.mocked(fetchHistoryItem).mockResolvedValue(item('filtered-deep-link', 'completed'));
+    vi.mocked(checkJobStatus).mockResolvedValue({ ...completedStatus, jobId: 'filtered-deep-link' });
+
+    renderHistory('/history/filtered-deep-link');
+    fireEvent.change(screen.getByPlaceholderText('Search questions, names, SQL or user…'), {
+      target: { value: 'does not match this job' },
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    vi.useRealTimers();
+
+    await waitFor(() => expect(fetchQueryHistory).toHaveBeenCalledWith(
+      50, 0, 'all', false, 'does not match this job',
+    ));
+    await waitFor(() => expect(fetchHistoryItem).toHaveBeenCalledWith('filtered-deep-link'));
+    expect(await screen.findByText('synthetic')).toBeInTheDocument();
+
+    await act(async () => {
+      resolveInitial({ items: [{ ...item('stale-list-row', 'completed'), name: 'Stale unfiltered row' }], total: 1, offset: 0, limit: 50 });
+      await initialRequest;
+    });
+    expect(screen.queryByText('Stale unfiltered row')).not.toBeInTheDocument();
   });
 
   it.each([

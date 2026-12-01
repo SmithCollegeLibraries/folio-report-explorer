@@ -20,7 +20,7 @@ import { isDeletableHistoryItem } from './historyDeletionState';
 import { useDismiss } from '../../hooks/useDismiss';
 interface Props {
   items: HistoryItem[];
-  filteredItems: HistoryItem[];
+  hasActiveFilter: boolean;
   loading: boolean;
   allSelectableChecked: boolean;
   hasSelectableItems: boolean;
@@ -58,7 +58,7 @@ interface Props {
 function SortIcon({ sorted }: { sorted: false | 'asc' | 'desc' }) { return !sorted ? <ChevronDown size={12} className="opacity-30" /> : sorted === 'asc' ? <ChevronUp size={12} /> : <ChevronDown size={12} />; }
 function queryPreview(name: string): string { const lines = name.split(/\r?\n/); const firstLine = lines[0]?.trim() || 'Original query'; return lines.length <= 1 ? firstLine : `${firstLine} (+${lines.length - 1} lines)`; }
 export default function HistoryTable({
-  items, filteredItems, loading,
+  items, hasActiveFilter, loading,
   allSelectableChecked, hasSelectableItems, onToggleSelectAll,
   renamingId, renameValue, onRenameValueChange, renameSaving,
   cancellingId, deletingId, confirmDeleteId, expandedErrors, expandedSql, copiedSqlId, selectedIds,
@@ -391,7 +391,7 @@ export default function HistoryTable({
     onConfirmDelete,
   ]);
   const table = useReactTable({
-    data: filteredItems,
+    data: items,
     columns,
     state: { sorting, columnVisibility },
     onSortingChange: setSorting,
@@ -407,19 +407,16 @@ export default function HistoryTable({
       </div>
     );
   }
-  if (filteredItems.length === 0) {
+  if (items.length === 0) {
     return (
       <div className="text-center py-16 text-gray-400">
         <Database size={40} className="mx-auto mb-3 opacity-40" />
-        {items.length === 0 ? (
+        {hasActiveFilter ? (
+          <p className="font-medium">No history matches your search.</p>
+        ) : (
           <>
             <p className="font-medium">No queries yet</p>
             <p className="text-sm mt-1">Run a query from the Builder or Ask AI page.</p>
-          </>
-        ) : (
-          <>
-            <p className="font-medium">No matches</p>
-            <p className="text-sm mt-1">Try a different search term or clear the filter.</p>
           </>
         )}
       </div>

@@ -212,15 +212,15 @@ function historyControllerCase($name, $callback)
     }
 }
 
-function historyControllerJob($db, $id, $owner, $key, $status, $created = '2026-07-19 10:00:00', $completed = null)
+function historyControllerJob($db, $id, $owner, $key, $status, $created = '2026-07-19 10:00:00', $completed = null, $name = 'Synthetic report', $source = 'report')
 {
     $db->createCommand()->insert('query_jobs', [
         'id' => $id,
         'sql_text' => 'SELECT 1',
         'params' => '{}',
-        'source' => 'report',
+        'source' => $source,
         'data_source' => 'local',
-        'name' => 'Synthetic report',
+        'name' => $name,
         'user_id' => $owner,
         'status' => $status,
         'progress_message' => ucfirst($status),
@@ -284,6 +284,24 @@ historyControllerCase('history list collapses runs and returns group counts with
     historyControllerAssertSame(true, array_key_exists('canDelete', $group), 'The established canDelete field remains in the item shape.');
 });
 
+historyControllerCase('history list parses scalar search and source parameters and ignores array parameters', function () use ($controller, $db) {
+    $db->createCommand('DELETE FROM query_jobs')->execute();
+    historyControllerJob($db, 'filtered-nl', 7, null, 'completed', '2026-07-19 10:00:00', null, 'Reference collection question', 'nl');
+    historyControllerJob($db, 'unfiltered-report', 7, null, 'completed', '2026-07-19 10:01:00', null, 'Other report question', 'report');
+
+    Yii::$app->request->setQueryParams(['q' => 'reference', 'source' => 'nl']);
+    Yii::$app->response->statusCode = 200;
+    $filtered = $controller->actionQueryHistory();
+    historyControllerAssertSame(200, Yii::$app->response->statusCode, 'Valid optional filters retain the list response status.');
+    historyControllerAssertSame(['filtered-nl'], array_column($filtered['items'], 'jobId'), 'Scalar filters reach the service.');
+
+    Yii::$app->request->setQueryParams(['q' => ['reference'], 'source' => ['nl']]);
+    Yii::$app->response->statusCode = 200;
+    $unfiltered = $controller->actionQueryHistory();
+    historyControllerAssertSame(200, Yii::$app->response->statusCode, 'Array filters are ignored without changing the response status.');
+    historyControllerAssertSame(2, $unfiltered['total'], 'Array filters do not filter the list.');
+});
+
 historyControllerCase('single-item endpoint serializes failed job fields and returns 404 for a missing job', function () use ($controller, $db) {
     $db->createCommand('DELETE FROM query_jobs')->execute();
     historyControllerJob($db, 'failed-item', 7, str_repeat('b', 40), 'failed');
@@ -322,6 +340,20 @@ historyControllerCase('group expansion resolves a member id, filters and pages m
     $missing = $controller->actionQueryHistoryGroup('missing-group');
     historyControllerAssertSame(404, Yii::$app->response->statusCode, 'A missing expansion id returns 404.');
     historyControllerAssertSame(['error' => 'Job not found'], $missing, 'A missing group member has the not-found body.');
+});
+
+historyControllerCase('group expansion accepts search and source filters from any anchor member', function () use ($controller, $db) {
+    $db->createCommand('DELETE FROM query_jobs')->execute();
+    historyControllerJob($db, 'matching-old-member', 7, str_repeat('e', 40), 'completed', '2026-07-19 10:00:00', null, 'needle question', 'nl');
+    historyControllerJob($db, 'nonmatching-anchor', 7, str_repeat('e', 40), 'completed', '2026-07-19 10:02:00', null, 'different question', 'nl');
+    historyControllerJob($db, 'wrong-source-member', 7, str_repeat('e', 40), 'completed', '2026-07-19 10:01:00', null, 'needle report', 'report');
+    Yii::$app->request->setQueryParams(['q' => 'needle', 'source' => 'nl', 'limit' => 20, 'offset' => 0]);
+
+    Yii::$app->response->statusCode = 200;
+    $page = $controller->actionQueryHistoryGroup('nonmatching-anchor');
+    historyControllerAssertSame(200, Yii::$app->response->statusCode, 'An existing unmatched anchor returns 200.');
+    historyControllerAssertSame(1, $page['total'] ?? null, 'Search and source filters apply to group members.');
+    historyControllerAssertSame('matching-old-member', $page['items'][0]['jobId'] ?? null, 'The matching older member is returned.');
 });
 
 historyControllerCase('renaming a job leaves its history group key unchanged', function () use ($controller, $db) {
