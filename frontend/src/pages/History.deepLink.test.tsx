@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { checkJobStatus, fetchQueryHistory } from '../api/client';
 import { fetchHistoryItem } from '../api/history';
-import type { HistoryItem, JobStatusResponse } from '../types';
+import type { HistoryItem, HistoryResponse, JobStatusResponse } from '../types';
 import History from './History';
 
 vi.mock('../api/history', async () => {
@@ -103,6 +103,33 @@ describe('History deep links', () => {
 
     await waitFor(() => expect(fetchHistoryItem).toHaveBeenCalledWith('empty-page-job'));
     expect(await screen.findByText(/synthetic failure/i)).toBeInTheDocument();
+  });
+
+  it('opens a deep link while the filtered list request is still pending', async () => {
+    let resolveFiltered!: (response: HistoryResponse) => void;
+    let resolveItem!: (historyItem: HistoryItem) => void;
+    const filteredRequest = new Promise<HistoryResponse>((resolve) => { resolveFiltered = resolve; });
+    const directRequest = new Promise<HistoryItem>((resolve) => { resolveItem = resolve; });
+    vi.mocked(fetchQueryHistory).mockResolvedValueOnce({ items: [], total: 0, offset: 0, limit: 50 }).mockReturnValueOnce(filteredRequest);
+    vi.mocked(fetchHistoryItem).mockReturnValueOnce(directRequest);
+    vi.mocked(checkJobStatus).mockResolvedValue({ ...completedStatus, jobId: 'filtered-deep-link' });
+
+    renderHistory('/history/filtered-deep-link');
+    await waitFor(() => expect(fetchHistoryItem).toHaveBeenCalledWith('filtered-deep-link'));
+    fireEvent.change(screen.getByPlaceholderText('Search questions, names, SQL or user…'), {
+      target: { value: 'does not match this job' },
+    });
+    await waitFor(() => expect(fetchQueryHistory).toHaveBeenLastCalledWith(
+      50, 0, 'all', false, 'does not match this job',
+    ));
+
+    await act(async () => {
+      resolveItem(item('filtered-deep-link', 'completed'));
+      await directRequest;
+    });
+    expect(await screen.findByRole('heading', { name: 'Synthetic completed run' })).toBeInTheDocument();
+    resolveFiltered({ items: [], total: 0, offset: 0, limit: 50 });
+    await filteredRequest;
   });
 
   it.each([

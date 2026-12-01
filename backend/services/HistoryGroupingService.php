@@ -9,6 +9,8 @@ final class HistoryGroupingService
     private $db;
     private $historyGroupKeyColumnResolved = false;
     private $historyGroupKeyColumn = 'NULL';
+    private $usersTableResolved = false;
+    private $usersTableExists = false;
 
     public function __construct($db)
     {
@@ -18,11 +20,11 @@ final class HistoryGroupingService
     public function list(array $options): array
     {
         $historyGroupKey = $this->historyGroupKeyColumn();
-        list($singleWhere, $singleParams) = $this->filteredJobsWhere($options, 'qj', ':singletonUserId');
+        list($singleWhere, $singleParams) = $this->filteredJobsWhere($options, 'qj', ':singletonUserId', 'singleton');
         $params = $singleParams;
         if ($historyGroupKey !== 'NULL') {
-            list($keyedWhere, $keyedParams) = $this->filteredJobsWhere($options, 'qj', ':keyedUserId');
-            list($candidateWhere, $candidateParams) = $this->filteredJobsWhere($options, 'candidate', ':candidateUserId');
+            list($keyedWhere, $keyedParams) = $this->filteredJobsWhere($options, 'qj', ':keyedUserId', 'keyed');
+            list($candidateWhere, $candidateParams) = $this->filteredJobsWhere($options, 'candidate', ':candidateUserId', 'candidate');
             $params = array_merge($keyedParams, $candidateParams, $singleParams);
             $cte = $this->groupedListCte($keyedWhere, $candidateWhere, $singleWhere);
         } else {
@@ -42,9 +44,13 @@ final class HistoryGroupingService
         $command->bindValue(':limit', $limit, \PDO::PARAM_INT);
         $command->bindValue(':offset', $offset, \PDO::PARAM_INT);
         $representatives = $command->queryAll();
-        $total = empty($representatives)
-            ? (int) $this->db->createCommand($cte . ' SELECT COUNT(*) FROM visible_jobs', $params)->queryScalar()
-            : (int) $representatives[0]['total'];
+        if (empty($representatives)) {
+            $total = $offset === 0
+                ? 0
+                : (int) $this->db->createCommand($cte . ' SELECT COUNT(*) FROM visible_jobs', $params)->queryScalar();
+        } else {
+            $total = (int) $representatives[0]['total'];
+        }
         $jobs = $this->loadItemsByIds(array_column($representatives, 'id'), $options);
         $byId = [];
         foreach ($jobs as $job) {
@@ -85,15 +91,17 @@ final class HistoryGroupingService
         $where = [];
         $params = [];
         if ($context['user_id'] === null || $context['history_group_key'] === null) {
-            $where[] = 'id = :jobId';
+            $where[] = 'query_jobs.id = :jobId';
             $params[':jobId'] = $jobId;
         } else {
-            $where[] = 'user_id = :ownerId';
-            $where[] = 'history_group_key = :groupKey';
+            $where[] = 'query_jobs.user_id = :ownerId';
+            $where[] = 'query_jobs.history_group_key = :groupKey';
             $params[':ownerId'] = $context['user_id'];
             $params[':groupKey'] = $context['history_group_key'];
         }
-        $this->appendStatusFilter($where, $params, $options['status'] ?? 'all');
+        list($filterWhere, $filterParams) = $this->filteredJobsWhere($options, 'query_jobs', ':expandUserId', 'expand');
+        $where[] = '(' . $filterWhere . ')';
+        $params = array_merge($params, $filterParams);
         $whereSql = implode(' AND ', $where);
         $total = (int) $this->db->createCommand(
             'SELECT COUNT(*) FROM query_jobs WHERE ' . $whereSql,
@@ -133,7 +141,7 @@ final class HistoryGroupingService
         return $items[0] ?? null;
     }
 
-    private function filteredJobsWhere(array $options, string $alias = 'qj', string $userIdParameter = ':userId'): array
+    private function filteredJobsWhere(array $options, string $alias = 'qj', string $userIdParameter = ':userId', string $parameterPrefix = 'history'): array
     {
         $where = ['1 = 1'];
         $params = [];
@@ -146,7 +154,65 @@ final class HistoryGroupingService
                 $params[$userIdParameter] = $options['userId'];
             }
         }
+        $source = $options['source'] ?? null;
+        if (is_string($source) && in_array($source, ['nl', 'builder', 'manual', 'report'], true)) {
+            $sourceParameter = ':' . $parameterPrefix . 'Source';
+            $where[] = $alias . '.source = ' . $sourceParameter;
+            $params[$sourceParameter] = $source;
+        }
+        $this->appendSearchTerms($where, $params, $options['q'] ?? null, $alias, $parameterPrefix);
         return [implode(' AND ', $where), $params];
+    }
+
+    private function appendSearchTerms(array &$where, array &$params, $query, string $alias, string $parameterPrefix): void
+    {
+        if (!is_string($query)) {
+            return;
+        }
+        $query = mb_substr(trim($query), 0, 200, 'UTF-8');
+        if ($query === '') {
+            return;
+        }
+        $terms = preg_split('/\\s+/u', $query, -1, PREG_SPLIT_NO_EMPTY);
+        if (!is_array($terms)) {
+            return;
+        }
+        $uniqueTerms = [];
+        foreach ($terms as $term) {
+            $term = mb_strtolower($term, 'UTF-8');
+            if (!in_array($term, $uniqueTerms, true)) {
+                $uniqueTerms[] = $term;
+            }
+            if (count($uniqueTerms) === 8) {
+                break;
+            }
+        }
+
+        foreach ($uniqueTerms as $index => $term) {
+            // ASCII folding is guaranteed; non-ASCII folding follows each database engine's LOWER().
+            $pattern = '%' . str_replace(['!', '%', '_'], ['!!', '!%', '!_'], $term) . '%';
+            $matches = [];
+            foreach (['name', 'sql_text'] as $field) {
+                $parameter = ':' . $parameterPrefix . 'Term' . $index . ucfirst($field);
+                $matches[] = "LOWER(COALESCE(" . $alias . '.' . $field . ", '')) LIKE " . $parameter . " ESCAPE '!'";
+                $params[$parameter] = $pattern;
+            }
+            if ($this->hasUsersTable()) {
+                $parameter = ':' . $parameterPrefix . 'Term' . $index . 'Email';
+                $matches[] = "EXISTS (SELECT 1 FROM users u WHERE u.id = " . $alias . ".user_id AND LOWER(COALESCE(u.email, '')) LIKE " . $parameter . " ESCAPE '!')";
+                $params[$parameter] = $pattern;
+            }
+            $where[] = '(' . implode(' OR ', $matches) . ')';
+        }
+    }
+
+    private function hasUsersTable(): bool
+    {
+        if (!$this->usersTableResolved) {
+            $this->usersTableExists = $this->db->schema->getTableSchema('users', true) !== null;
+            $this->usersTableResolved = true;
+        }
+        return $this->usersTableExists;
     }
 
     private function appendStatusFilter(array &$where, array &$params, $status, string $alias = ''): void
@@ -221,7 +287,7 @@ final class HistoryGroupingService
             $params[$placeholder] = $id;
         }
 
-        $hasUsers = $this->db->schema->getTableSchema('users', true) !== null;
+        $hasUsers = $this->hasUsersTable();
         $hasGenerations = $this->db->schema->getTableSchema('ai_report_generations', true) !== null;
         $hasReviews = $this->db->schema->getTableSchema('ai_report_reviews', true) !== null;
         $select = 'qj.*';

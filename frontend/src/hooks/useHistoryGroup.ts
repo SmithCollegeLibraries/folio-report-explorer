@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { fetchHistoryGroup } from '../api/history';
-import type { HistoryGroupListItem, HistoryGroupResponse } from '../api/history';
+import type { HistoryGroupListItem, HistoryGroupParameters, HistoryGroupResponse } from '../api/history';
 
 export interface UseHistoryGroupResult {
   expandedGroupIds: Set<string>;
   membersByGroup: Record<string, HistoryGroupResponse>;
+  errorsByGroup: Record<string, string>;
   loadingGroupIds: Set<string>;
   toggleGroup: (group: HistoryGroupListItem) => Promise<void>;
   refreshOpenGroups: () => Promise<void>;
@@ -19,18 +20,22 @@ export function useHistoryGroup(
   status: string,
   offset: number,
   refreshSequence = 0,
+  q = '',
+  source = '',
 ): UseHistoryGroupResult {
   const [expandedGroupIds, setExpandedGroupIds] = useState<Set<string>>(new Set());
   const [membersByGroup, setMembersByGroup] = useState<Record<string, HistoryGroupResponse>>({});
+  const [errorsByGroup, setErrorsByGroup] = useState<Record<string, string>>({});
   const [loadingGroupIds, setLoadingGroupIds] = useState<Set<string>>(new Set());
   const expandedRef = useRef(expandedGroupIds);
   const membersRef = useRef(membersByGroup);
   const itemsRef = useRef(items);
-  const viewRef = useRef({ status, offset, generation: 0 });
-  if (viewRef.current.status !== status || viewRef.current.offset !== offset) {
-    viewRef.current = { status, offset, generation: viewRef.current.generation + 1 };
+  const viewRef = useRef({ status, offset, q, source, generation: 0 });
+  if (viewRef.current.status !== status || viewRef.current.offset !== offset
+    || viewRef.current.q !== q || viewRef.current.source !== source) {
+    viewRef.current = { status, offset, q, source, generation: viewRef.current.generation + 1 };
   }
-  const previousViewRef = useRef({ status, offset });
+  const previousViewRef = useRef({ status, offset, q, source });
   const requestGenerationsRef = useRef(new Map<string, number>());
   const requestedOffsetsRef = useRef(new Map<string, number>());
   const previousItemsRef = useRef(items);
@@ -52,26 +57,37 @@ export function useHistoryGroup(
     const isLatestRequest = () => requestGenerationsRef.current.get(requestKey) === requestGeneration
       && viewRef.current.generation === viewGeneration;
     const canApplyResponse = () => isLatestRequest() && expandedRef.current.has(groupId);
+    const parameters: HistoryGroupParameters = {
+      status: viewRef.current.status,
+      limit: MEMBER_PAGE_SIZE,
+      offset: requestedOffset,
+    };
+    if (viewRef.current.q) parameters.q = viewRef.current.q;
+    if (viewRef.current.source) parameters.source = viewRef.current.source;
+    setErrorsByGroup((previous) => {
+      const next = { ...previous };
+      delete next[groupId];
+      return next;
+    });
     setLoadingGroupIds((previous) => new Set(previous).add(groupId));
     try {
-      let response = await fetchHistoryGroup(group.jobId, {
-        status: viewRef.current.status,
-        limit: MEMBER_PAGE_SIZE,
-        offset: requestedOffset,
-      });
+      let response = await fetchHistoryGroup(group.jobId, parameters);
       if (!canApplyResponse()) return;
       const lastOffset = Math.max(0, Math.floor(Math.max(0, response.total - 1) / MEMBER_PAGE_SIZE) * MEMBER_PAGE_SIZE);
       if (requestedOffset > lastOffset) {
         requestedOffsetsRef.current.set(groupId, lastOffset);
-        response = await fetchHistoryGroup(group.jobId, {
-          status: viewRef.current.status,
-          limit: MEMBER_PAGE_SIZE,
-          offset: lastOffset,
-        });
+        response = await fetchHistoryGroup(group.jobId, { ...parameters, offset: lastOffset });
         if (!canApplyResponse()) return;
       }
       requestedOffsetsRef.current.set(groupId, response.offset);
       setMembersByGroup((previous) => ({ ...previous, [groupId]: response }));
+    } catch (error: any) {
+      if (canApplyResponse()) {
+        setErrorsByGroup((previous) => ({
+          ...previous,
+          [groupId]: error.response?.data?.error || 'Failed to load query runs',
+        }));
+      }
     } finally {
       if (isLatestRequest()) setLoadingGroupIds((previous) => {
         const next = new Set(previous);
@@ -91,6 +107,11 @@ export function useHistoryGroup(
       requestedOffsetsRef.current.delete(groupId);
       setExpandedGroupIds(nextExpanded);
       setMembersByGroup((previous) => {
+        const next = { ...previous };
+        delete next[groupId];
+        return next;
+      });
+      setErrorsByGroup((previous) => {
         const next = { ...previous };
         delete next[groupId];
         return next;
@@ -125,12 +146,14 @@ export function useHistoryGroup(
 
   useEffect(() => {
     const previousView = previousViewRef.current;
-    if (previousView.status !== status || previousView.offset !== offset) {
-      previousViewRef.current = { status, offset };
+    if (previousView.status !== status || previousView.offset !== offset
+      || previousView.q !== q || previousView.source !== source) {
+      previousViewRef.current = { status, offset, q, source };
       requestGenerationsRef.current.clear();
       requestedOffsetsRef.current.clear();
       setExpandedGroupIds(new Set());
       setMembersByGroup({});
+      setErrorsByGroup({});
       setLoadingGroupIds(new Set());
       expandedRef.current = new Set();
       previousItemsRef.current = items;
@@ -163,7 +186,7 @@ export function useHistoryGroup(
       signatureRef.current = signature;
       refreshSequenceRef.current = refreshSequence;
     }
-  }, [items, status, offset, refreshSequence, fetchMembers]);
+  }, [items, status, offset, refreshSequence, q, source, fetchMembers]);
 
-  return { expandedGroupIds, membersByGroup, loadingGroupIds, toggleGroup, refreshOpenGroups, setGroupOffset };
+  return { expandedGroupIds, membersByGroup, errorsByGroup, loadingGroupIds, toggleGroup, refreshOpenGroups, setGroupOffset };
 }

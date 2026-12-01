@@ -186,3 +186,194 @@ describe('useHistoryData grouped active polling', () => {
     expect(fetchQueryHistory).toHaveBeenCalledTimes(2);
   });
 });
+
+describe('useHistoryData applied search and source', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.clearAllMocks();
+  });
+
+  it('debounces text on page two and uses the applied query for silent refresh', async () => {
+    vi.useFakeTimers();
+    const activeItem = { ...historyItem('active-job'), status: 'running' as const };
+    vi.mocked(fetchQueryHistory).mockResolvedValue(historyResponse([activeItem]));
+    const { result } = renderHook(() => useHistoryData());
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+
+    act(() => result.current.setOffset(50));
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+    expect(fetchQueryHistory).toHaveBeenLastCalledWith(50, 50, 'all', false);
+    vi.clearAllMocks();
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(4500); });
+    expect(fetchQueryHistory).not.toHaveBeenCalled();
+    act(() => result.current.handleSearchChange('reference'));
+    await act(async () => { await vi.advanceTimersByTimeAsync(150); });
+    act(() => result.current.handleSearchChange('reference question'));
+    await act(async () => { await vi.advanceTimersByTimeAsync(299); });
+    expect(fetchQueryHistory).not.toHaveBeenCalled();
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(fetchQueryHistory).toHaveBeenLastCalledWith(50, 0, 'all', false, 'reference question');
+    expect(fetchQueryHistory).toHaveBeenCalledTimes(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    expect(fetchQueryHistory).toHaveBeenLastCalledWith(50, 0, 'all', false, 'reference question');
+    expect(fetchQueryHistory).toHaveBeenCalledTimes(2);
+  });
+
+  it('applies source immediately with the draft and cancels its search timer', async () => {
+    vi.useFakeTimers();
+    vi.mocked(fetchQueryHistory).mockResolvedValue(historyResponse([]));
+    const { result } = renderHook(() => useHistoryData());
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+
+    act(() => result.current.handleSearchChange('reference question'));
+    act(() => result.current.handleSourceFilterChange('nl'));
+    await act(async () => { await Promise.resolve(); });
+    expect(fetchQueryHistory).toHaveBeenLastCalledWith(50, 0, 'all', false, 'reference question', 'nl');
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    expect(fetchQueryHistory).toHaveBeenCalledTimes(2);
+
+    act(() => result.current.handleSearchChange('discarded text'));
+    act(() => result.current.handleSearchChange(''));
+    await act(async () => { await vi.advanceTimersByTimeAsync(299); });
+    expect(fetchQueryHistory).toHaveBeenCalledTimes(2);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); await Promise.resolve(); });
+    expect(fetchQueryHistory).toHaveBeenLastCalledWith(50, 0, 'all', false, undefined, 'nl');
+    expect(fetchQueryHistory).toHaveBeenCalledTimes(3);
+
+    act(() => result.current.handleSearchChange('typed query'));
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    expect(fetchQueryHistory).toHaveBeenLastCalledWith(50, 0, 'all', false, 'typed query', 'nl');
+    expect(fetchQueryHistory).toHaveBeenCalledTimes(4);
+    act(() => result.current.handleSearchChange('pending query'));
+    act(() => result.current.handleSearchClear());
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    expect(fetchQueryHistory).toHaveBeenLastCalledWith(50, 0, 'all', false, undefined, 'nl');
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    expect(fetchQueryHistory).toHaveBeenCalledTimes(5);
+  });
+
+  it('applies status and Mine immediately with pending text and cancels each debounce', async () => {
+    vi.useFakeTimers();
+    vi.mocked(fetchQueryHistory).mockResolvedValue(historyResponse([]));
+    const { result } = renderHook(() => useHistoryData());
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+    vi.clearAllMocks();
+
+    act(() => result.current.handleSearchChange('failed report'));
+    act(() => result.current.handleTabChange('failed'));
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    expect(fetchQueryHistory).toHaveBeenLastCalledWith(50, 0, 'failed', false, 'failed report');
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    expect(fetchQueryHistory).toHaveBeenCalledTimes(1);
+
+    act(() => result.current.handleSearchChange('mine report'));
+    act(() => result.current.handleMineOnlyChange(true));
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    expect(fetchQueryHistory).toHaveBeenLastCalledWith(50, 0, 'failed', true, 'mine report');
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    expect(fetchQueryHistory).toHaveBeenCalledTimes(2);
+  });
+
+  it('treats whitespace-only draft text as no active query', async () => {
+    vi.useFakeTimers();
+    vi.mocked(fetchQueryHistory).mockResolvedValue(historyResponse([]));
+    const { result } = renderHook(() => useHistoryData());
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+
+    act(() => result.current.handleSearchChange(' \t\u0085  '));
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    expect(result.current.appliedQuery).toBe('');
+    expect(result.current.hasActiveFilter).toBe(false);
+    expect(fetchQueryHistory).toHaveBeenCalledTimes(1);
+    expect(fetchQueryHistory).toHaveBeenLastCalledWith(50, 0, 'all', false);
+  });
+
+  it('does not let a silent poll invalidate a filtered request that crosses the five-second tick', async () => {
+    vi.useFakeTimers();
+    const activeItem = { ...historyItem('active-job'), status: 'running' as const };
+    const filteredItem = { ...historyItem('filtered-result'), status: 'running' as const };
+    const filteredResponse = deferred<HistoryResponse>();
+    const silentResponse = deferred<HistoryResponse>();
+    vi.mocked(fetchQueryHistory)
+      .mockResolvedValueOnce(historyResponse([activeItem]))
+      .mockReturnValueOnce(filteredResponse.promise)
+      .mockReturnValueOnce(silentResponse.promise);
+    const { result } = renderHook(() => useHistoryData());
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+    expect(result.current.hasActive).toBe(true);
+
+    act(() => result.current.handleSearchChange('needle'));
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    expect(result.current.filterLoadPending).toBe(true);
+    expect(fetchQueryHistory).toHaveBeenCalledTimes(2);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(4700); });
+    expect(fetchQueryHistory).toHaveBeenCalledTimes(2);
+    expect(result.current.filterLoadPending).toBe(true);
+
+    await act(async () => {
+      filteredResponse.resolve(historyResponse([filteredItem]));
+      await filteredResponse.promise;
+    });
+    expect(result.current.items.map((item) => item.jobId)).toEqual(['filtered-result']);
+    expect(result.current.filterLoadPending).toBe(false);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(fetchQueryHistory).toHaveBeenCalledTimes(3);
+    expect(result.current.filterLoadPending).toBe(false);
+    await act(async () => {
+      silentResponse.resolve(historyResponse([filteredItem]));
+      await silentResponse.promise;
+    });
+    expect(result.current.filterLoadPending).toBe(false);
+  });
+
+  it('limits the applied browser query to 200 characters', async () => {
+    vi.useFakeTimers();
+    vi.mocked(fetchQueryHistory).mockResolvedValue(historyResponse([]));
+    const { result } = renderHook(() => useHistoryData());
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+
+    act(() => result.current.handleSearchChange('x'.repeat(201)));
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    expect(fetchQueryHistory).toHaveBeenLastCalledWith(50, 0, 'all', false, 'x'.repeat(200));
+  });
+
+  it.each(['success', 'error'] as const)('discards an older filtered %s response when it settles last', async (outcome) => {
+    vi.useFakeTimers();
+    const oldResponse = deferred<HistoryResponse>();
+    const newResponse = deferred<HistoryResponse>();
+    vi.mocked(fetchQueryHistory)
+      .mockResolvedValueOnce(historyResponse([]))
+      .mockReturnValueOnce(oldResponse.promise)
+      .mockReturnValueOnce(newResponse.promise);
+    const { result } = renderHook(() => useHistoryData());
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+
+    act(() => result.current.handleSearchChange('older query'));
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    act(() => result.current.handleSearchChange('newer query'));
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+
+    await act(async () => {
+      newResponse.resolve(historyResponse([historyItem('newer-result')]));
+      await newResponse.promise;
+    });
+    await act(async () => {
+      if (outcome === 'success') {
+        oldResponse.resolve(historyResponse([historyItem('older-result')]));
+        await oldResponse.promise;
+      } else {
+        oldResponse.reject({ response: { data: { error: 'Old search failed' } } });
+        await oldResponse.promise.catch(() => undefined);
+      }
+    });
+
+    expect(result.current.appliedQuery).toBe('newer query');
+    expect(result.current.items.map((item) => item.jobId)).toEqual(['newer-result']);
+    expect(result.current.error).toBeNull();
+    expect(result.current.filterLoadPending).toBe(false);
+  });
+});

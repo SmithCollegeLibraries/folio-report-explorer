@@ -18,6 +18,8 @@ export interface HistoryGroupParameters {
   status?: string;
   limit?: number;
   offset?: number;
+  q?: string;
+  source?: string;
 }
 
 export async function fetchHistoryGroup(
@@ -29,6 +31,8 @@ export async function fetchHistoryGroup(
     offset: Math.max(0, Math.trunc(parameters.offset ?? 0)),
   };
   if (parameters.status && parameters.status !== 'all') params.status = parameters.status;
+  if (parameters.q) params.q = parameters.q;
+  if (parameters.source) params.source = parameters.source;
   const { data } = await api.get(`/query/history/${encodeURIComponent(jobId)}/group`, { params });
   return data;
 }
@@ -43,10 +47,14 @@ export async function fetchQueryHistory(
   offset = 0,
   status?: string,
   mine = false,
+  q?: string,
+  source?: string,
 ): Promise<HistoryResponse> {
   const params: Record<string, string | number> = { limit, offset };
   if (status && status !== 'all') params.status = status;
   if (mine) params.mine = 1;
+  if (q) params.q = q;
+  if (source) params.source = source;
   const { data } = await api.get('/query/history', { params });
   return data;
 }

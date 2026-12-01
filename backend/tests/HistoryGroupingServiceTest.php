@@ -11,6 +11,25 @@ require_once __DIR__ . '/../services/HistoryGroupingService.php';
 use app\services\HistoryGroupingService;
 use yii\web\Application;
 
+class HistoryGroupingCountingConnection
+{
+    public $schema;
+    public $commandCount = 0;
+    private $connection;
+
+    public function __construct($connection)
+    {
+        $this->connection = $connection;
+        $this->schema = $connection->schema;
+    }
+
+    public function createCommand($sql = null, $params = [])
+    {
+        $this->commandCount++;
+        return $this->connection->createCommand($sql, $params);
+    }
+}
+
 new Application([
     'id' => 'history-grouping-service-test',
     'basePath' => dirname(__DIR__),
@@ -47,7 +66,8 @@ CREATE TABLE query_jobs (
     created_at TEXT NOT NULL,
     started_at TEXT NULL,
     completed_at TEXT NULL,
-    history_group_key CHAR(40) NULL
+    history_group_key CHAR(40) NULL,
+    metadata TEXT NULL
 )
 SQL
 )->execute();
@@ -89,15 +109,15 @@ function historyGroupingReset($db)
     $db->createCommand('DELETE FROM query_jobs')->execute();
 }
 
-function historyGroupingJob($db, $id, $owner, $key, $status, $created, $completed = null)
+function historyGroupingJob($db, $id, $owner, $key, $status, $created, $completed = null, $name = 'Synthetic report', $sqlText = 'SELECT 1', $source = 'report')
 {
     $db->createCommand()->insert('query_jobs', [
         'id' => $id,
-        'sql_text' => 'SELECT 1',
+        'sql_text' => $sqlText,
         'params' => '{}',
-        'source' => 'report',
+        'source' => $source,
         'data_source' => 'folio',
-        'name' => 'Synthetic report',
+        'name' => $name,
         'user_id' => $owner,
         'status' => $status,
         'progress_message' => ucfirst($status),
@@ -239,6 +259,141 @@ historyGroupingCase('expand resolves any member id and applies status filtering,
     $filtered = $service->expand('member-two', ['status' => 'completed', 'limit' => 20, 'offset' => 0]);
     historyGroupingAssertSame(2, $filtered['total'], 'Expansion applies the same status filter as the list.');
     historyGroupingAssertSame(1, $service->expand('single-null-owner', ['status' => 'all', 'limit' => 20, 'offset' => 0])['total'], 'An ungrouped NULL-owner job expands as itself.');
+});
+
+historyGroupingCase('search matches every term across displayed fields before paging and grouping', function () use ($db, $service) {
+    historyGroupingReset($db);
+    historyGroupingJob($db, 'old-search-match', 7, null, 'completed', '2026-07-19 09:00:00', null, 'Reference collection question', 'SELECT 1', 'nl');
+    for ($index = 1; $index <= 51; $index++) {
+        historyGroupingJob($db, 'new-unmatched-' . $index, 7, null, 'completed', '2026-07-20 10:' . str_pad((string)$index, 2, '0', STR_PAD_LEFT) . ':00');
+    }
+    $match = $service->list(['q' => 'reference owner@example.test', 'limit' => 1, 'offset' => 0]);
+    historyGroupingAssertSame(1, $match['total'], 'A result beyond the unfiltered first page is returned on filtered page one.');
+    historyGroupingAssertSame('old-search-match', $match['items'][0]['jobId'], 'Terms may match the name and runner email separately.');
+    $reversed = $service->list(['q' => 'OWNER@example.test reference', 'limit' => 1, 'offset' => 0]);
+    historyGroupingAssertSame('old-search-match', $reversed['items'][0]['jobId'], 'Term order does not affect matching and ASCII case is ignored.');
+    historyGroupingAssertSame(0, $service->list(['q' => 'reference missing'])['total'], 'Every term is required.');
+    historyGroupingAssertSame(1, $service->list(['q' => 'reference', 'source' => 'nl'])['total'], 'A valid source filters before grouping.');
+    historyGroupingAssertSame(51, $service->list(['source' => 'report'])['total'], 'The report source filters to reports only.');
+    historyGroupingAssertSame(52, $service->list(['source' => 'unknown'])['total'], 'Unknown sources leave the list unfiltered.');
+    historyGroupingAssertSame(52, $service->list(['q' => ['missing'], 'source' => ['nl']])['total'], 'Non-string q and source values are ignored.');
+    historyGroupingAssertSame(52, $service->list(['q' => " \t "])['total'], 'Whitespace-only q leaves the list unfiltered.');
+});
+
+historyGroupingCase('search includes SQL text and does not search hidden metadata', function () use ($db, $service) {
+    historyGroupingReset($db);
+    historyGroupingJob($db, 'sql-text-match', 7, null, 'completed', '2026-07-19 10:00:00', null, 'Other visible name', 'SELECT sql-only-token');
+    historyGroupingJob($db, 'metadata-only', 7, null, 'completed', '2026-07-19 10:01:00', null, 'Other hidden name');
+    $db->createCommand()->update('query_jobs', ['metadata' => '{"prompt":"hidden-prompt-token"}'], ['id' => 'metadata-only'])->execute();
+    historyGroupingAssertSame(['sql-text-match'], array_column($service->list(['q' => 'sql-only-token'])['items'], 'jobId'), 'Displayed SQL text is searchable.');
+    historyGroupingAssertSame(0, $service->list(['q' => 'hidden-prompt-token'])['total'], 'Hidden metadata is not searched across owners.');
+});
+historyGroupingCase('search handles zero, Unicode whitespace, the eight-term cap, multibyte truncation, and literal LIKE characters', function () use ($db, $service) {
+    historyGroupingReset($db);
+    historyGroupingJob($db, 'zero-term', 7, null, 'completed', '2026-07-19 10:00:00', null, 'Item 0 value');
+    historyGroupingJob($db, 'whitespace-terms', 7, null, 'completed', '2026-07-19 10:01:00', null, 'Alpha beta gamma');
+    historyGroupingJob($db, 'eight-terms', 7, null, 'completed', '2026-07-19 10:02:00', null, 'one two three four five six seven eight');
+    $longTerm = str_repeat('x', 199) . 'é';
+    historyGroupingJob($db, 'multibyte-boundary', 7, null, 'completed', '2026-07-19 10:03:00', null, $longTerm);
+    historyGroupingAssertSame(['zero-term'], array_column($service->list(['q' => '0'])['items'], 'jobId'), 'Zero is retained as a search term.');
+    historyGroupingAssertSame(['zero-term'], array_column($service->list(['q' => str_repeat(' ', 200) . '0'])['items'], 'jobId'), 'Leading spaces are trimmed before the 200-character limit.');
+    historyGroupingAssertSame(['whitespace-terms'], array_column($service->list(['q' => "alpha\tbeta\ngamma"])['items'], 'jobId'), 'Tabs and newlines split terms.');
+    historyGroupingAssertSame(1, $service->list(['q' => "alpha\u{00A0}beta"])['total'], 'Unicode whitespace splits terms.');
+    historyGroupingAssertSame(['eight-terms'], array_column($service->list(['q' => 'one two three four five six seven eight absent'])['items'], 'jobId'), 'Only the first eight distinct terms are used.');
+    historyGroupingAssertSame(0, $service->list(['q' => 'one two three four five six seven one absent'])['total'], 'Duplicate terms do not consume the eight-term limit.');
+    historyGroupingAssertSame(['multibyte-boundary'], array_column($service->list(['q' => $longTerm . 'ignored'])['items'], 'jobId'), 'The 200-character limit does not split a multibyte character.');
+    foreach (['%', '_', '\\', '!'] as $index => $literal) {
+        historyGroupingReset($db);
+        historyGroupingJob($db, 'literal-' . $index, 7, null, 'completed', '2026-07-19 10:00:00', null, 'contains ' . $literal . ' marker');
+        historyGroupingAssertSame(1, $service->list(['q' => $literal])['total'], 'The LIKE metacharacter ' . $literal . ' is matched literally.');
+        $db->createCommand()->update('query_jobs', ['name' => 'unrelated marker'], ['id' => 'literal-' . $index])->execute();
+        historyGroupingAssertSame(0, $service->list(['q' => $literal])['total'], 'The LIKE metacharacter ' . $literal . ' is not treated as a wildcard.');
+    }
+});
+
+historyGroupingCase('search filters grouped run counts, chooses the newest matching representative, and expands from an unmatched anchor', function () use ($db, $service) {
+    historyGroupingReset($db);
+    historyGroupingJob($db, 'group-old-match', 7, 'search-group', 'completed', '2026-07-19 10:00:00', null, 'needle old');
+    historyGroupingJob($db, 'group-active-match', 7, 'search-group', 'running', '2026-07-19 10:01:00', null, 'needle active');
+    historyGroupingJob($db, 'group-newest-miss', 7, 'search-group', 'running', '2026-07-19 10:02:00', null, 'different text');
+    historyGroupingJob($db, 'same-key-other-owner', 8, 'search-group', 'completed', '2026-07-19 10:03:00', null, 'needle other');
+    $result = $service->list(['q' => 'needle']);
+    historyGroupingAssertSame(2, $result['total'], 'The same key under another owner remains a separate matching row.');
+    $group = null;
+    foreach ($result['items'] as $item) {
+        if ($item['jobId'] === 'group-active-match') $group = $item;
+    }
+    historyGroupingAssertSame('group-active-match', $group['jobId'], 'The newest matching run represents the group.');
+    historyGroupingAssertSame(2, $group['runCount'], 'Only matching runs contribute to runCount.');
+    historyGroupingAssertSame(1, $group['activeRunCount'], 'Only matching active runs contribute to activeRunCount.');
+    $combined = $service->list(['q' => 'needle', 'source' => 'report', 'status' => 'completed', 'mineOnly' => true, 'userId' => 7]);
+    historyGroupingAssertSame(1, $combined['total'], 'Search, source, status, and Mine combine in one view.');
+    historyGroupingAssertSame('group-old-match', $combined['items'][0]['jobId'], 'The combined filter selects the matching completed run.');
+    $expanded = $service->expand('group-newest-miss', ['q' => 'needle', 'limit' => 1, 'offset' => 0]);
+    historyGroupingAssertSame(2, $expanded['total'], 'An unmatched anchor resolves its group and filters members.');
+    historyGroupingAssertSame('group-active-match', $expanded['items'][0]['jobId'], 'Expanded members are filtered and ordered.');
+    $empty = $service->expand('group-newest-miss', ['q' => 'absent']);
+    historyGroupingAssertSame(true, $empty['found'], 'An existing anchor remains found when no members match.');
+    historyGroupingAssertSame(0, $empty['total'], 'An existing anchor with no matching member is empty.');
+    historyGroupingAssertSame([], $empty['items'], 'An existing anchor with no matching member returns no items.');
+    historyGroupingAssertSame(false, $service->expand('missing-anchor', ['q' => 'absent'])['found'], 'A missing anchor remains not found.');
+});
+
+historyGroupingCase('search supports NULL owners, missing users tables, Mine without a user, and avoids an empty-page recount', function () use ($db, $service) {
+    historyGroupingReset($db);
+    historyGroupingJob($db, 'null-owner-match', null, null, 'completed', '2026-07-19 10:00:00', null, 'orphan search term');
+    historyGroupingAssertSame(1, $service->list(['q' => 'orphan'])['total'], 'A NULL user id can match by name.');
+    historyGroupingAssertSame(0, $service->list(['mineOnly' => true, 'userId' => null])['total'], 'Mine with no current user returns no rows.');
+    $db->createCommand('DROP TABLE users')->execute();
+    $withoutUsers = new HistoryGroupingService($db);
+    historyGroupingAssertSame(1, $withoutUsers->list(['q' => 'orphan'])['total'], 'Search still works when users is absent.');
+    $db->createCommand(<<<'SQL'
+CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT NULL)
+SQL
+    )->execute();
+    $db->createCommand()->batchInsert('users', ['id', 'email'], [[7, 'owner@example.test'], [8, 'other@example.test']])->execute();
+    $countingDb = new HistoryGroupingCountingConnection($db);
+    $countingService = new HistoryGroupingService($countingDb);
+    $empty = $countingService->list(['q' => 'no matching term', 'offset' => 0]);
+    historyGroupingAssertSame(0, $empty['total'], 'An empty first page has a zero total.');
+    historyGroupingAssertSame(1, $countingDb->commandCount, 'An empty first page does not run a second count query.');
+});
+
+historyGroupingCase('search pages all 51 matching group members while list total remains one row', function () use ($db, $service) {
+    historyGroupingReset($db);
+    for ($index = 1; $index <= 51; $index++) {
+        $created = '2026-07-19 10:' . str_pad((string) floor($index / 60), 2, '0', STR_PAD_LEFT) . ':' . str_pad((string) ($index % 60), 2, '0', STR_PAD_LEFT);
+        historyGroupingJob($db, 'many-match-' . $index, 7, 'many-match-key', 'completed', $created, null, 'needle run');
+    }
+    $list = $service->list(['q' => 'needle']);
+    historyGroupingAssertSame(1, $list['total'], 'Matching group members still count as one History row.');
+    historyGroupingAssertSame(51, $list['items'][0]['runCount'], 'The representative counts all matching runs.');
+    $firstPage = $service->expand('many-match-51', ['q' => 'needle', 'limit' => 20, 'offset' => 0]);
+    $lastPage = $service->expand('many-match-51', ['q' => 'needle', 'limit' => 20, 'offset' => 40]);
+    historyGroupingAssertSame(51, $firstPage['total'], 'Expansion total counts matching members.');
+    historyGroupingAssertSame(20, count($firstPage['items']), 'Expansion pages the first twenty matching members.');
+    historyGroupingAssertSame(11, count($lastPage['items']), 'Expansion pages the final matching members.');
+});
+
+historyGroupingCase('search works with the pre-063 query_jobs schema', function () {
+    $legacyDb = new \yii\db\Connection(['dsn' => 'sqlite::memory:']);
+    $legacyDb->open();
+    $legacyDb->createCommand(<<<'SQL'
+CREATE TABLE query_jobs (
+    id TEXT PRIMARY KEY, sql_text TEXT, source TEXT, data_source TEXT, name TEXT, user_id INTEGER,
+    status TEXT, row_count INTEGER, execution_time_ms INTEGER, created_at TEXT, started_at TEXT,
+    completed_at TEXT, progress_message TEXT, error_message TEXT
+)
+SQL
+    )->execute();
+    $legacyDb->createCommand()->batchInsert('query_jobs', ['id', 'name', 'status', 'created_at'], [
+        ['legacy-match', 'legacy needle', 'completed', '2026-07-19 10:00:00'],
+        ['legacy-no-match', 'legacy other', 'completed', '2026-07-19 10:01:00'],
+    ])->execute();
+    $legacy = (new HistoryGroupingService($legacyDb))->list(['q' => 'needle']);
+    historyGroupingAssertSame(1, $legacy['total'], 'The optional group column does not prevent search.');
+    historyGroupingAssertSame(['legacy-match'], array_column($legacy['items'], 'jobId'), 'Only matching legacy rows are returned as singletons.');
+    $legacyDb->close();
 });
 
 fwrite(STDOUT, count($failures) . " history grouping service case(s) failed; SQLite " . $sqliteVersion . " supports window functions.\n");

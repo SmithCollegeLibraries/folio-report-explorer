@@ -5422,7 +5422,7 @@ class FolioQueryController extends Controller
 
     /**
      * GET /api/query/history — list jobs, optionally filtered by status.
-     * Optional: ?limit=50&offset=0&status=all|active|completed|failed
+     * Optional: ?limit=50&offset=0&status=all|active|completed|failed&mine=1&q=...&source=...
      */
     public function actionQueryHistory()
     {
@@ -5439,6 +5439,8 @@ class FolioQueryController extends Controller
             'isAdmin' => $identity && $identity->isAdmin(),
             'limit' => $limit,
             'offset' => $offset,
+            'q' => Yii::$app->request->get('q'),
+            'source' => Yii::$app->request->get('source'),
         ]);
         return [
             'total' => $result['total'],
@@ -5449,7 +5451,7 @@ class FolioQueryController extends Controller
     }
 
     /**
-     * GET /api/query/history/<id>/group — return the retained members for a history group.
+     * GET /api/query/history/<id>/group — return retained members, optionally filtered by q and source.
      */
     public function actionQueryHistoryGroup($id)
     {
@@ -5461,6 +5463,8 @@ class FolioQueryController extends Controller
             'offset' => Yii::$app->request->get('offset', 0),
             'userId' => $userId,
             'isAdmin' => $identity && $identity->isAdmin(),
+            'q' => Yii::$app->request->get('q'),
+            'source' => Yii::$app->request->get('source'),
         ]);
         if (empty($page['found'])) {
             Yii::$app->response->statusCode = 404;
