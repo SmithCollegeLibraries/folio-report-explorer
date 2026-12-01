@@ -236,10 +236,22 @@ describe('useHistoryData applied search and source', () => {
 
     act(() => result.current.handleSearchChange('discarded text'));
     act(() => result.current.handleSearchChange(''));
+    await act(async () => { await vi.advanceTimersByTimeAsync(299); });
+    expect(fetchQueryHistory).toHaveBeenCalledTimes(2);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); await Promise.resolve(); });
+    expect(fetchQueryHistory).toHaveBeenLastCalledWith(50, 0, 'all', false, undefined, 'nl');
+    expect(fetchQueryHistory).toHaveBeenCalledTimes(3);
+
+    act(() => result.current.handleSearchChange('typed query'));
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    expect(fetchQueryHistory).toHaveBeenLastCalledWith(50, 0, 'all', false, 'typed query', 'nl');
+    expect(fetchQueryHistory).toHaveBeenCalledTimes(4);
+    act(() => result.current.handleSearchChange('pending query'));
+    act(() => result.current.handleSearchClear());
     await act(async () => { await Promise.resolve(); await Promise.resolve(); });
     expect(fetchQueryHistory).toHaveBeenLastCalledWith(50, 0, 'all', false, undefined, 'nl');
     await act(async () => { await vi.advanceTimersByTimeAsync(300); });
-    expect(fetchQueryHistory).toHaveBeenCalledTimes(3);
+    expect(fetchQueryHistory).toHaveBeenCalledTimes(5);
   });
 
   it('applies status and Mine immediately with pending text and cancels each debounce', async () => {
@@ -270,12 +282,52 @@ describe('useHistoryData applied search and source', () => {
     const { result } = renderHook(() => useHistoryData());
     await act(async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
 
-    act(() => result.current.handleSearchChange(' \t  '));
+    act(() => result.current.handleSearchChange(' \t\u0085  '));
     await act(async () => { await vi.advanceTimersByTimeAsync(300); });
     expect(result.current.appliedQuery).toBe('');
     expect(result.current.hasActiveFilter).toBe(false);
     expect(fetchQueryHistory).toHaveBeenCalledTimes(1);
     expect(fetchQueryHistory).toHaveBeenLastCalledWith(50, 0, 'all', false);
+  });
+
+  it('does not let a silent poll invalidate a filtered request that crosses the five-second tick', async () => {
+    vi.useFakeTimers();
+    const activeItem = { ...historyItem('active-job'), status: 'running' as const };
+    const filteredItem = { ...historyItem('filtered-result'), status: 'running' as const };
+    const filteredResponse = deferred<HistoryResponse>();
+    const silentResponse = deferred<HistoryResponse>();
+    vi.mocked(fetchQueryHistory)
+      .mockResolvedValueOnce(historyResponse([activeItem]))
+      .mockReturnValueOnce(filteredResponse.promise)
+      .mockReturnValueOnce(silentResponse.promise);
+    const { result } = renderHook(() => useHistoryData());
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+    expect(result.current.hasActive).toBe(true);
+
+    act(() => result.current.handleSearchChange('needle'));
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    expect(result.current.filterLoadPending).toBe(true);
+    expect(fetchQueryHistory).toHaveBeenCalledTimes(2);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(4700); });
+    expect(fetchQueryHistory).toHaveBeenCalledTimes(2);
+    expect(result.current.filterLoadPending).toBe(true);
+
+    await act(async () => {
+      filteredResponse.resolve(historyResponse([filteredItem]));
+      await filteredResponse.promise;
+    });
+    expect(result.current.items.map((item) => item.jobId)).toEqual(['filtered-result']);
+    expect(result.current.filterLoadPending).toBe(false);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(fetchQueryHistory).toHaveBeenCalledTimes(3);
+    expect(result.current.filterLoadPending).toBe(false);
+    await act(async () => {
+      silentResponse.resolve(historyResponse([filteredItem]));
+      await silentResponse.promise;
+    });
+    expect(result.current.filterLoadPending).toBe(false);
   });
 
   it('limits the applied browser query to 200 characters', async () => {

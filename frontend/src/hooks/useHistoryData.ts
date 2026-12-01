@@ -30,6 +30,7 @@ export interface UseHistoryDataReturn {
   handleMineOnlyChange: (mineOnly: boolean) => void;
   search: string;
   handleSearchChange: (search: string) => void;
+  handleSearchClear: () => void;
   sourceFilter: string;
   handleSourceFilterChange: (source: string) => void;
   appliedQuery: string;
@@ -78,6 +79,7 @@ export function useHistoryData(jobId?: string): UseHistoryDataReturn {
   const [deepLinkPolled, setDeepLinkPolled] = useState(false);
   const [refreshSequence, setRefreshSequence] = useState(0);
   const loadGenerationRef = useRef(0);
+  const activeRequestRef = useRef<{ viewKey: string; generation: number } | null>(null);
   const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const deepLinkJobRef = useRef<string | undefined>(jobId);
   const deepLinkFetchedRef = useRef<string | null>(null);
@@ -106,7 +108,7 @@ export function useHistoryData(jobId?: string): UseHistoryDataReturn {
   }, []);
 
   const applyFilters = useCallback((nextSearch: string, nextSource: string) => {
-    const q = Array.from(nextSearch.trim()).slice(0, 200).join('');
+    const q = Array.from(nextSearch.replace(/^[\s\u0085]+|[\s\u0085]+$/gu, '')).slice(0, 200).join('');
     const current = latestViewParametersRef.current;
     if (current.q === q && current.source === nextSource) return;
     const next = { ...current, q, source: nextSource, offset: 0 };
@@ -120,14 +122,16 @@ export function useHistoryData(jobId?: string): UseHistoryDataReturn {
   const handleSearchChange = useCallback((nextSearch: string) => {
     setSearchState(nextSearch);
     cancelSearchDebounce();
-    if (nextSearch === '') {
-      applyFilters('', latestViewParametersRef.current.source);
-      return;
-    }
     searchTimerRef.current = setTimeout(() => {
       searchTimerRef.current = null;
       applyFilters(nextSearch, latestViewParametersRef.current.source);
     }, 300);
+  }, [applyFilters, cancelSearchDebounce]);
+
+  const handleSearchClear = useCallback(() => {
+    cancelSearchDebounce();
+    setSearchState('');
+    applyFilters('', latestViewParametersRef.current.source);
   }, [applyFilters, cancelSearchDebounce]);
 
   const handleSourceFilterChange = useCallback((nextSource: string) => {
@@ -165,12 +169,19 @@ export function useHistoryData(jobId?: string): UseHistoryDataReturn {
   }, []);
 
   const load = useCallback(async (silent = false, onLoaded?: (total: number) => void) => {
-    const generation = ++loadGenerationRef.current;
     const view = latestViewParametersRef.current;
+    const viewKey = JSON.stringify(view);
+    const activeRequest = activeRequestRef.current;
+    if (silent && activeRequest?.viewKey === viewKey && activeRequest.generation === loadGenerationRef.current) return;
+    const generation = ++loadGenerationRef.current;
+    const request = { viewKey, generation };
+    activeRequestRef.current = request;
     const filtered = Boolean(view.q || view.source);
-    setFilterLoadPending(filtered);
-    setFilterLoadFailed(false);
-    if (!silent) setLoading(true);
+    if (!silent) {
+      setFilterLoadPending(filtered);
+      setFilterLoadFailed(false);
+      setLoading(true);
+    }
     try {
       let data: HistoryResponse;
       if (view.q && view.source) {
@@ -188,13 +199,17 @@ export function useHistoryData(jobId?: string): UseHistoryDataReturn {
       setRefreshSequence((sequence) => sequence + 1);
       setError(null);
       setFilterLoadPending(false);
+      setFilterLoadFailed(false);
       onLoaded?.(data.total);
     } catch (e: any) {
       if (generation !== loadGenerationRef.current) return;
       setError(e.response?.data?.error || 'Failed to load history');
-      setFilterLoadPending(false);
-      setFilterLoadFailed(filtered);
+      if (!silent) {
+        setFilterLoadPending(false);
+        setFilterLoadFailed(filtered);
+      }
     } finally {
+      if (activeRequestRef.current === request) activeRequestRef.current = null;
       if (generation === loadGenerationRef.current) setLoading(false);
     }
   }, []);
@@ -231,7 +246,7 @@ export function useHistoryData(jobId?: string): UseHistoryDataReturn {
       deepLinkFetchedRef.current = jobId;
       return;
     }
-    if (loading || deepLinkFetchedRef.current === jobId) return;
+    if (deepLinkFetchedRef.current === jobId) return;
     deepLinkFetchedRef.current = jobId;
     setDeepLinkLoading(true);
     fetchHistoryItem(jobId).then((item) => {
@@ -334,7 +349,7 @@ export function useHistoryData(jobId?: string): UseHistoryDataReturn {
     error, setError,
     statusTab, handleTabChange,
     mineOnly, handleMineOnlyChange,
-    search, handleSearchChange, sourceFilter, handleSourceFilterChange,
+    search, handleSearchChange, handleSearchClear, sourceFilter, handleSourceFilterChange,
     appliedQuery, appliedSource, hasActiveFilter: Boolean(appliedQuery || appliedSource),
     filterLoadPending, filterLoadFailed,
     hasActive,

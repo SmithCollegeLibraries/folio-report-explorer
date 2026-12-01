@@ -4,6 +4,7 @@ import { Search, X, Loader2, User } from 'lucide-react';
 interface Props {
   search: string;
   onSearchChange: (v: string) => void;
+  onSearchClear: () => void;
   sourceFilter: string;
   onSourceFilterChange: (v: string) => void;
   mineOnly: boolean;
@@ -21,7 +22,7 @@ interface Props {
 }
 
 export default function HistoryToolbar({
-  search, onSearchChange,
+  search, onSearchChange, onSearchClear,
   sourceFilter, onSourceFilterChange,
   mineOnly, onMineOnlyChange,
   matchCount, showMatchCount,
@@ -46,7 +47,7 @@ export default function HistoryToolbar({
         {search && (
           <button
             aria-label="Clear search"
-            onClick={() => onSearchChange('')}
+            onClick={onSearchClear}
             className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600"
           >
             <X size={13} />

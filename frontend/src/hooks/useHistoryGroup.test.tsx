@@ -36,8 +36,9 @@ function groupResponse(items: HistoryItem[] = [], offset = 0, total = items.leng
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>((resolvePromise) => { resolve = resolvePromise; });
-  return { promise, resolve };
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((resolvePromise, rejectPromise) => { resolve = resolvePromise; reject = rejectPromise; });
+  return { promise, resolve, reject };
 }
 
 describe('useHistoryGroup expansion state', () => {
@@ -183,25 +184,28 @@ describe('useHistoryGroup expansion state', () => {
     });
   });
 
-  it('drops an old filter response after the group is reopened in the new filter', async () => {
+  it.each([
+    { label: 'status all to failed', initialStatus: 'all', nextStatus: 'failed', initialQuery: '', nextQuery: '', expectedId: 'failed-member' },
+    { label: 'query old to new', initialStatus: 'all', nextStatus: 'all', initialQuery: 'old', nextQuery: 'new', expectedId: 'new-query-member' },
+  ])('drops an old response after reopening for $label', async ({ initialStatus, nextStatus, initialQuery, nextQuery, expectedId }) => {
     const oldFilter = deferred<HistoryGroupResponse>();
     const newFilter = deferred<HistoryGroupResponse>();
     vi.mocked(fetchHistoryGroup).mockReturnValueOnce(oldFilter.promise).mockReturnValueOnce(newFilter.promise);
     const { result, rerender } = renderHook(
-      ({ query }) => useHistoryGroup([group()], 'all', 0, 0, query, ''),
-      { initialProps: { query: 'old' } },
+      ({ status, query }) => useHistoryGroup([group()], status, 0, 0, query, ''),
+      { initialProps: { status: initialStatus, query: initialQuery } },
     );
     let oldRequest!: Promise<void>;
     let newRequest!: Promise<void>;
 
     act(() => { oldRequest = result.current.toggleGroup(group()); });
-    rerender({ query: 'new' });
+    rerender({ status: nextStatus, query: nextQuery });
     expect(result.current.expandedGroupIds.size).toBe(0);
     act(() => { newRequest = result.current.toggleGroup(group()); });
 
     await act(async () => {
       newFilter.resolve(groupResponse([{
-        ...group(), jobId: 'failed-member', status: 'failed', name: 'Failed-filter run',
+        ...group(), jobId: expectedId, status: nextStatus === 'failed' ? 'failed' : 'completed', name: 'New-view run',
       }]));
       await newRequest;
     });
@@ -212,7 +216,33 @@ describe('useHistoryGroup expansion state', () => {
       await oldRequest;
     });
 
-    expect(result.current.membersByGroup['stable-group-id'].items[0].jobId).toBe('failed-member');
+    expect(result.current.membersByGroup['stable-group-id'].items[0].jobId).toBe(expectedId);
     expect(result.current.expandedGroupIds.has('stable-group-id')).toBe(true);
+  });
+
+  it('discards obsolete expansion errors and surfaces current errors on that group', async () => {
+    const oldRequest = deferred<HistoryGroupResponse>();
+    const currentRequest = deferred<HistoryGroupResponse>();
+    vi.mocked(fetchHistoryGroup).mockReturnValueOnce(oldRequest.promise).mockReturnValueOnce(currentRequest.promise);
+    const { result, rerender } = renderHook(
+      ({ query }) => useHistoryGroup([group()], 'all', 0, 0, query, ''),
+      { initialProps: { query: 'old' } },
+    );
+    let staleExpansion!: Promise<void>;
+    act(() => { staleExpansion = result.current.toggleGroup(group()); });
+    rerender({ query: 'new' });
+    await act(async () => {
+      oldRequest.reject({ response: { data: { error: 'Obsolete group error' } } });
+      await staleExpansion;
+    });
+    expect(result.current.errorsByGroup).toEqual({});
+
+    let currentExpansion!: Promise<void>;
+    act(() => { currentExpansion = result.current.toggleGroup(group()); });
+    await act(async () => {
+      currentRequest.reject({ response: { data: { error: 'Current group error' } } });
+      await currentExpansion;
+    });
+    expect(result.current.errorsByGroup['stable-group-id']).toBe('Current group error');
   });
 });

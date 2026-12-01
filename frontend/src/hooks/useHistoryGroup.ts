@@ -5,6 +5,7 @@ import type { HistoryGroupListItem, HistoryGroupParameters, HistoryGroupResponse
 export interface UseHistoryGroupResult {
   expandedGroupIds: Set<string>;
   membersByGroup: Record<string, HistoryGroupResponse>;
+  errorsByGroup: Record<string, string>;
   loadingGroupIds: Set<string>;
   toggleGroup: (group: HistoryGroupListItem) => Promise<void>;
   refreshOpenGroups: () => Promise<void>;
@@ -24,6 +25,7 @@ export function useHistoryGroup(
 ): UseHistoryGroupResult {
   const [expandedGroupIds, setExpandedGroupIds] = useState<Set<string>>(new Set());
   const [membersByGroup, setMembersByGroup] = useState<Record<string, HistoryGroupResponse>>({});
+  const [errorsByGroup, setErrorsByGroup] = useState<Record<string, string>>({});
   const [loadingGroupIds, setLoadingGroupIds] = useState<Set<string>>(new Set());
   const expandedRef = useRef(expandedGroupIds);
   const membersRef = useRef(membersByGroup);
@@ -62,6 +64,11 @@ export function useHistoryGroup(
     };
     if (viewRef.current.q) parameters.q = viewRef.current.q;
     if (viewRef.current.source) parameters.source = viewRef.current.source;
+    setErrorsByGroup((previous) => {
+      const next = { ...previous };
+      delete next[groupId];
+      return next;
+    });
     setLoadingGroupIds((previous) => new Set(previous).add(groupId));
     try {
       let response = await fetchHistoryGroup(group.jobId, parameters);
@@ -74,6 +81,13 @@ export function useHistoryGroup(
       }
       requestedOffsetsRef.current.set(groupId, response.offset);
       setMembersByGroup((previous) => ({ ...previous, [groupId]: response }));
+    } catch (error: any) {
+      if (canApplyResponse()) {
+        setErrorsByGroup((previous) => ({
+          ...previous,
+          [groupId]: error.response?.data?.error || 'Failed to load query runs',
+        }));
+      }
     } finally {
       if (isLatestRequest()) setLoadingGroupIds((previous) => {
         const next = new Set(previous);
@@ -93,6 +107,11 @@ export function useHistoryGroup(
       requestedOffsetsRef.current.delete(groupId);
       setExpandedGroupIds(nextExpanded);
       setMembersByGroup((previous) => {
+        const next = { ...previous };
+        delete next[groupId];
+        return next;
+      });
+      setErrorsByGroup((previous) => {
         const next = { ...previous };
         delete next[groupId];
         return next;
@@ -134,6 +153,7 @@ export function useHistoryGroup(
       requestedOffsetsRef.current.clear();
       setExpandedGroupIds(new Set());
       setMembersByGroup({});
+      setErrorsByGroup({});
       setLoadingGroupIds(new Set());
       expandedRef.current = new Set();
       previousItemsRef.current = items;
@@ -168,5 +188,5 @@ export function useHistoryGroup(
     }
   }, [items, status, offset, refreshSequence, q, source, fetchMembers]);
 
-  return { expandedGroupIds, membersByGroup, loadingGroupIds, toggleGroup, refreshOpenGroups, setGroupOffset };
+  return { expandedGroupIds, membersByGroup, errorsByGroup, loadingGroupIds, toggleGroup, refreshOpenGroups, setGroupOffset };
 }

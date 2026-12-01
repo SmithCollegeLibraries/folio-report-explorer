@@ -20,7 +20,7 @@ interface Props {
   loading: boolean;
   onClose: () => void;
   /** Called after a successful rename with the new name (empty string = cleared). */
-  onRename: (newName: string) => void;
+  onRename: (jobId: string, newName: string) => void;
   /** Called when the user clicks Save or Dashboard. */
   onSave: (initialPinned: boolean) => void;
   suggestions: string[];
@@ -50,7 +50,7 @@ export default function HistoryResultsModal({
   const { copiedId, copy } = useCopyToClipboard();
 
   const rename = useInlineRename({
-    onCommit: (_jobId, newName) => onRename(newName),
+    onCommit: (jobId, newName) => onRename(jobId, newName),
     onError: () => { /* errors are non-fatal in the modal */ },
   });
 

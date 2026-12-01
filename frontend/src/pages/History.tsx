@@ -40,7 +40,7 @@ export default function History() {
   const {
     items, setItems, total, offset, setOffset, loading, error, setError,
     statusTab, handleTabChange, mineOnly, handleMineOnlyChange,
-    search, handleSearchChange, sourceFilter, handleSourceFilterChange,
+    search, handleSearchChange, handleSearchClear, sourceFilter, handleSourceFilterChange,
     appliedQuery, appliedSource, hasActiveFilter, filterLoadPending, filterLoadFailed,
     hasActive, limit, totalPages, currentPage,
     expandedErrors, toggleExpandError, load, invalidateLoads, getLatestViewParameters,
@@ -67,15 +67,6 @@ export default function History() {
   useEffect(() => {
     if (selection.selectedCount === 0) setConfirmBatchDelete(false);
   }, [selection.selectedCount]);
-  const rename = useInlineRename({
-    onCommit: (jobId, newName) => {
-      setItems((prev) => prev.map((i) => i.jobId === jobId ? { ...i, name: newName || null } : i));
-      setModalItem((m) => m?.jobId === jobId ? { ...m, name: newName || null } : m);
-      if (hasActiveFilter) void load();
-      void historyGroups.refreshOpenGroups();
-    },
-    onError: (msg) => setError(msg),
-  });
   const { copiedId: copiedSqlId, copy: copySql } = useCopyToClipboard();
   const handleCopySql = (jobId: string, sql: string, e: React.MouseEvent) => {
     e.stopPropagation();
@@ -126,6 +117,20 @@ export default function History() {
   const [historySuggestions, setHistorySuggestions] = useState<HistorySuggestionsResponse | null>(null);
   const [historySuggestionsLoading, setHistorySuggestionsLoading] = useState(false);
   const [historySuggestionsError, setHistorySuggestionsError] = useState<string | null>(null);
+  const handleRenameComplete = useCallback(async (jobId: string, newName: string) => {
+    setItems((prev) => prev.map((item) => item.jobId === jobId ? { ...item, name: newName || null } : item));
+    setModalItem((item) => item?.jobId === jobId ? { ...item, name: newName || null } : item);
+    const view = getLatestViewParameters();
+    if (view.q || view.source) {
+      await load(false, (loadedTotal) => {
+        const currentOffset = getLatestViewParameters().offset;
+        const lastOffset = Math.max(0, Math.floor(Math.max(0, loadedTotal - 1) / limit) * limit);
+        if (currentOffset > lastOffset) setOffset(lastOffset);
+      });
+    }
+    void historyGroups.refreshOpenGroups();
+  }, [getLatestViewParameters, historyGroups.refreshOpenGroups, limit, load, setItems, setOffset]);
+  const rename = useInlineRename({ onCommit: handleRenameComplete, onError: (msg) => setError(msg) });
   const openModal = useCallback(async (item: HistoryItem) => {
     if (item.status !== 'completed') return;
     navigate(`/history/${item.jobId}`, { replace: true });
@@ -228,13 +233,6 @@ export default function History() {
   const handleAskHistoryFollowUp = useCallback((jobId: string) => {
     navigate(`/ask?followUpJobId=${encodeURIComponent(jobId)}`);
   }, [navigate]);
-  const handleModalRename = (newName: string) => {
-    if (!modalItem) return;
-    setItems((prev) => prev.map((i) => i.jobId === modalItem.jobId ? { ...i, name: newName || null } : i));
-    setModalItem((m) => m ? { ...m, name: newName || null } : m);
-    if (hasActiveFilter) void load();
-    void historyGroups.refreshOpenGroups();
-  };
   const [savingItem, setSavingItem] = useState<HistoryItem | null>(null);
   const [saveInitialPin, setSaveInitialPin] = useState(false);
   const openSaveDialog = (item: HistoryItem, pinned: boolean, e?: React.MouseEvent) => {
@@ -379,6 +377,7 @@ export default function History() {
       <HistoryToolbar
         search={search}
         onSearchChange={handleSearchChange}
+        onSearchClear={handleSearchClear}
         sourceFilter={sourceFilter}
         onSourceFilterChange={handleSourceFilterChange}
         mineOnly={mineOnly}
@@ -397,6 +396,7 @@ export default function History() {
       <HistoryTable
         items={items}
         hasActiveFilter={hasActiveFilter}
+        filterLoadFailed={filterLoadFailed}
         loading={loading}
         allSelectableChecked={selection.allChecked}
         hasSelectableItems={selectableIds.length > 0}
@@ -434,6 +434,7 @@ export default function History() {
         onToggleSelect={selection.toggleOne}
         expandedGroupIds={historyGroups.expandedGroupIds}
         membersByGroup={historyGroups.membersByGroup}
+        groupErrors={historyGroups.errorsByGroup}
         loadingGroupIds={historyGroups.loadingGroupIds}
         onToggleGroup={historyGroups.toggleGroup}
         onGroupPage={historyGroups.setGroupOffset}
@@ -467,7 +468,7 @@ export default function History() {
           job={modalJob}
           loading={modalLoading}
           onClose={closeModal}
-          onRename={handleModalRename}
+          onRename={handleRenameComplete}
           onSave={(pinned) => openSaveDialog(modalItem, pinned)}
           suggestions={historySuggestions?.suggestions ?? []}
           suggestionSource={historySuggestions?.suggestionSource ?? null}

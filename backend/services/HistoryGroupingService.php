@@ -169,7 +169,7 @@ final class HistoryGroupingService
         if (!is_string($query)) {
             return;
         }
-        $query = trim(mb_substr($query, 0, 200, 'UTF-8'));
+        $query = mb_substr(trim($query), 0, 200, 'UTF-8');
         if ($query === '') {
             return;
         }
@@ -189,6 +189,7 @@ final class HistoryGroupingService
         }
 
         foreach ($uniqueTerms as $index => $term) {
+            // ASCII folding is guaranteed; non-ASCII folding follows each database engine's LOWER().
             $pattern = '%' . str_replace(['!', '%', '_'], ['!!', '!%', '!_'], $term) . '%';
             $matches = [];
             foreach (['name', 'sql_text'] as $field) {

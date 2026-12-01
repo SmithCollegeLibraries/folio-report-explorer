@@ -40,6 +40,7 @@ function renderHistoryTable(
     <HistoryTable
       items={items}
       hasActiveFilter={false}
+      filterLoadFailed={false}
       loading={false}
       allSelectableChecked={false}
       hasSelectableItems

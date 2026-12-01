@@ -27,6 +27,7 @@ export interface HistoryGroupRowsProps {
   onCommitRename?: (jobId: string, originalName: string | null) => void;
   onCancelRename?: () => void;
   page?: HistoryGroupResponse;
+  error?: string;
   onPageChange?: (offset: number) => void;
   columnCount?: number;
   renderRepresentative?: (toggle: ReactElement) => ReactNode;
@@ -38,7 +39,7 @@ export default function HistoryGroupRows({
   group, members, expanded, loading, onToggle, onOpen, onDelete, onCancel, onRename,
   onConfirmDelete, onCancelDelete, confirmDeleteId, deletingId, onSave,
   renamingId, renameValue, onRenameValueChange, renameSaving, onCommitRename, onCancelRename,
-  page, onPageChange, columnCount = 1, renderRepresentative,
+  page, error, onPageChange, columnCount = 1, renderRepresentative,
 }: HistoryGroupRowsProps) {
   const active = (group.activeRunCount ?? 0) > 0;
   const toggle = (
@@ -94,6 +95,7 @@ export default function HistoryGroupRows({
           </td>
         </tr>
       )))}
+      {expanded && error && <tr><td colSpan={columnCount} role="alert" className="px-4 py-2 pl-10 text-xs text-red-600">{error}</td></tr>}
       {expanded && page && page.total > page.limit && (
         <tr><td colSpan={columnCount} className="px-4 py-2 pl-10 text-xs text-gray-500">
           <button type="button" disabled={page.offset === 0} onClick={() => onPageChange?.(page.offset - page.limit)}>Previous runs</button>

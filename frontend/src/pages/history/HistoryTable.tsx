@@ -21,6 +21,7 @@ import { useDismiss } from '../../hooks/useDismiss';
 interface Props {
   items: HistoryItem[];
   hasActiveFilter: boolean;
+  filterLoadFailed: boolean;
   loading: boolean;
   allSelectableChecked: boolean;
   hasSelectableItems: boolean;
@@ -51,6 +52,7 @@ interface Props {
   onToggleSelect: (jobId: string) => void;
   expandedGroupIds?: Set<string>;
   membersByGroup?: Record<string, HistoryGroupResponse>;
+  groupErrors?: Record<string, string>;
   loadingGroupIds?: Set<string>;
   onToggleGroup?: (group: HistoryGroupListItem) => void;
   onGroupPage?: (group: HistoryGroupListItem, offset: number) => void;
@@ -58,14 +60,14 @@ interface Props {
 function SortIcon({ sorted }: { sorted: false | 'asc' | 'desc' }) { return !sorted ? <ChevronDown size={12} className="opacity-30" /> : sorted === 'asc' ? <ChevronUp size={12} /> : <ChevronDown size={12} />; }
 function queryPreview(name: string): string { const lines = name.split(/\r?\n/); const firstLine = lines[0]?.trim() || 'Original query'; return lines.length <= 1 ? firstLine : `${firstLine} (+${lines.length - 1} lines)`; }
 export default function HistoryTable({
-  items, hasActiveFilter, loading,
+  items, hasActiveFilter, filterLoadFailed, loading,
   allSelectableChecked, hasSelectableItems, onToggleSelectAll,
   renamingId, renameValue, onRenameValueChange, renameSaving,
   cancellingId, deletingId, confirmDeleteId, expandedErrors, expandedSql, copiedSqlId, selectedIds,
   onOpen, onCancel, onToggleError, onToggleSql, onCopySql,
   onStartRename, onCommitRename, onCancelRename,
   onConfirmDelete, onCancelDelete, onDelete, onSave, onToggleSelect,
-  expandedGroupIds = new Set(), membersByGroup = {}, loadingGroupIds = new Set(), onToggleGroup, onGroupPage,
+  expandedGroupIds = new Set(), membersByGroup = {}, groupErrors = {}, loadingGroupIds = new Set(), onToggleGroup, onGroupPage,
 }: Props) {
   const [sorting, setSorting] = useState<SortingState>([]);
   const [showColumnMenu, setShowColumnMenu] = useState(false);
@@ -411,7 +413,7 @@ export default function HistoryTable({
     return (
       <div className="text-center py-16 text-gray-400">
         <Database size={40} className="mx-auto mb-3 opacity-40" />
-        {hasActiveFilter ? (
+        {filterLoadFailed ? null : hasActiveFilter ? (
           <p className="font-medium">No history matches your search.</p>
         ) : (
           <>
@@ -565,7 +567,7 @@ export default function HistoryTable({
                     </td>
                   </tr>
                 )}
-                {grouped && <HistoryGroupRows group={group} members={membersByGroup[group.groupId!]?.items ?? []}
+                {grouped && <HistoryGroupRows group={group} members={membersByGroup[group.groupId!]?.items ?? []} error={groupErrors[group.groupId!]}
                   expanded={expandedGroupIds.has(group.groupId!)} loading={loadingGroupIds.has(group.groupId!)} onToggle={onToggleGroup!}
                   onOpen={onOpen} onDelete={onDelete} onSave={onSave} onConfirmDelete={onConfirmDelete} onCancelDelete={onCancelDelete} confirmDeleteId={confirmDeleteId} deletingId={deletingId}
                   onCancel={(id) => onCancel(id, { stopPropagation() {} } as React.MouseEvent)} onRename={(member) => onStartRename(member, { stopPropagation() {} } as React.MouseEvent)}

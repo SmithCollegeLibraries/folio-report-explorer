@@ -288,6 +288,8 @@ historyControllerCase('history list parses scalar search and source parameters a
     $db->createCommand('DELETE FROM query_jobs')->execute();
     historyControllerJob($db, 'filtered-nl', 7, null, 'completed', '2026-07-19 10:00:00', null, 'Reference collection question', 'nl');
     historyControllerJob($db, 'unfiltered-report', 7, null, 'completed', '2026-07-19 10:01:00', null, 'Other report question', 'report');
+    historyControllerJob($db, 'matching-wrong-source', 7, null, 'completed', '2026-07-19 10:02:00', null, 'Reference in report', 'report');
+    historyControllerJob($db, 'matching-source-wrong-name', 7, null, 'completed', '2026-07-19 10:03:00', null, 'Other Ask question', 'nl');
 
     Yii::$app->request->setQueryParams(['q' => 'reference', 'source' => 'nl']);
     Yii::$app->response->statusCode = 200;
@@ -299,7 +301,7 @@ historyControllerCase('history list parses scalar search and source parameters a
     Yii::$app->response->statusCode = 200;
     $unfiltered = $controller->actionQueryHistory();
     historyControllerAssertSame(200, Yii::$app->response->statusCode, 'Array filters are ignored without changing the response status.');
-    historyControllerAssertSame(2, $unfiltered['total'], 'Array filters do not filter the list.');
+    historyControllerAssertSame(4, $unfiltered['total'], 'Array filters do not filter the list.');
 });
 
 historyControllerCase('single-item endpoint serializes failed job fields and returns 404 for a missing job', function () use ($controller, $db) {
@@ -354,6 +356,17 @@ historyControllerCase('group expansion accepts search and source filters from an
     historyControllerAssertSame(200, Yii::$app->response->statusCode, 'An existing unmatched anchor returns 200.');
     historyControllerAssertSame(1, $page['total'] ?? null, 'Search and source filters apply to group members.');
     historyControllerAssertSame('matching-old-member', $page['items'][0]['jobId'] ?? null, 'The matching older member is returned.');
+
+    Yii::$app->request->setQueryParams(['q' => 'absent', 'source' => 'nl', 'limit' => 20, 'offset' => 0]);
+    Yii::$app->response->statusCode = 200;
+    $empty = $controller->actionQueryHistoryGroup('nonmatching-anchor');
+    historyControllerAssertSame(200, Yii::$app->response->statusCode, 'An existing anchor with no matching members returns 200.');
+    historyControllerAssertSame(0, $empty['total'] ?? null, 'An existing anchor with no matching members has total zero.');
+    historyControllerAssertSame([], $empty['items'] ?? null, 'An existing anchor with no matching members has no items.');
+
+    Yii::$app->response->statusCode = 200;
+    $missing = $controller->actionQueryHistoryGroup('missing-filtered-anchor');
+    historyControllerAssertSame(404, Yii::$app->response->statusCode, 'A missing job remains 404 when search filters are present.');
 });
 
 historyControllerCase('renaming a job leaves its history group key unchanged', function () use ($controller, $db) {

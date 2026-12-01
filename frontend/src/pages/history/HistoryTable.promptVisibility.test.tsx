@@ -33,6 +33,7 @@ function renderHistoryTable(items: HistoryItem[], onOpen = vi.fn()) {
     <HistoryTable
       items={items}
       hasActiveFilter={false}
+      filterLoadFailed={false}
       loading={false}
       allSelectableChecked={false}
       hasSelectableItems

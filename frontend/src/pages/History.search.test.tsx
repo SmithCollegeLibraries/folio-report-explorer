@@ -122,6 +122,36 @@ describe('History server search', () => {
     expect(deleteHistoryJob).not.toHaveBeenCalled();
   });
 
+  it('shows the filtered empty state after a successful text-only search with zero rows', async () => {
+    vi.mocked(fetchQueryHistory).mockResolvedValue(response([], 0));
+    renderHistory();
+    expect(await screen.findByText('No queries yet')).toBeInTheDocument();
+    fireEvent.change(screen.getByPlaceholderText('Search questions, names, SQL or user…'), {
+      target: { value: 'missing question' },
+    });
+    await waitFor(() => expect(fetchQueryHistory).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText('0 matches')).toBeInTheDocument();
+    expect(screen.getByText('No history matches your search.')).toBeInTheDocument();
+    expect(screen.queryByText('No queries yet')).not.toBeInTheDocument();
+  });
+
+  it('does not show the filtered empty state when a text-only search fails', async () => {
+    const pending = deferred<HistoryResponse>();
+    vi.mocked(fetchQueryHistory).mockResolvedValueOnce(response([], 0)).mockReturnValueOnce(pending.promise);
+    renderHistory();
+    expect(await screen.findByText('No queries yet')).toBeInTheDocument();
+    fireEvent.change(screen.getByPlaceholderText('Search questions, names, SQL or user…'), {
+      target: { value: 'missing question' },
+    });
+    await waitFor(() => expect(fetchQueryHistory).toHaveBeenCalledTimes(2));
+    await act(async () => {
+      pending.reject({ response: { data: { error: 'Search failed' } } });
+      await pending.promise.catch(() => undefined);
+    });
+    expect(await screen.findByText('Search failed')).toBeInTheDocument();
+    expect(screen.queryByText('No history matches your search.')).not.toBeInTheDocument();
+  });
+
   it('reloads the current server view after renaming while search is applied', async () => {
     vi.mocked(fetchQueryHistory).mockResolvedValue(response([historyItem('rename-row', 'Reference question')], 1));
     vi.mocked(renameHistoryJob).mockResolvedValue({ jobId: 'rename-row', name: 'Renamed question' });
@@ -144,6 +174,42 @@ describe('History server search', () => {
     await waitFor(() => expect(renameHistoryJob).toHaveBeenCalledWith('rename-row', 'Renamed question'));
     await waitFor(() => expect(fetchQueryHistory).toHaveBeenCalledTimes(3));
     expect(fetchQueryHistory).toHaveBeenLastCalledWith(50, 0, 'all', false, 'reference');
+  });
+
+  it('clamps a renamed last-page result to page one after it stops matching', async () => {
+    const firstPage = Array.from({ length: 50 }, (_, index) => historyItem(`match-${index}`, `Needle question ${index}`));
+    const lastPageItem = historyItem('last-match', 'Needle final question');
+    let pageTwoLoads = 0;
+    vi.mocked(fetchQueryHistory).mockImplementation(async (_limit, offset, _status, _mine, query) => {
+      if (!query) return response([], 0);
+      if (offset === 50) {
+        pageTwoLoads += 1;
+        return pageTwoLoads === 1 ? { ...response([lastPageItem], 51), offset: 50 } : { ...response([], 50), offset: 50 };
+      }
+      return response(firstPage, pageTwoLoads > 1 ? 50 : 51);
+    });
+    vi.mocked(renameHistoryJob).mockResolvedValue({ jobId: 'last-match', name: 'Renamed question' });
+    renderHistory();
+    fireEvent.change(screen.getByPlaceholderText('Search questions, names, SQL or user…'), {
+      target: { value: 'needle' },
+    });
+    await waitFor(() => expect(fetchQueryHistory).toHaveBeenLastCalledWith(50, 0, 'all', false, 'needle'));
+    await screen.findByText('Needle question 0');
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Next' }));
+    await screen.findByText('Needle final question');
+
+    const row = screen.getByText('Needle final question').closest('tr');
+    fireEvent.click(within(row!).getByTitle('Rename'));
+    const renameInput = within(row!).getByPlaceholderText('Query name…');
+    const user = userEvent.setup();
+    await user.clear(renameInput);
+    await user.type(renameInput, 'Renamed question');
+    await user.keyboard('{Enter}');
+
+    await waitFor(() => expect(fetchQueryHistory).toHaveBeenLastCalledWith(50, 0, 'all', false, 'needle'));
+    expect(screen.getByText('50 matches')).toBeInTheDocument();
+    expect(await screen.findAllByText(/^Needle question \d+$/)).toHaveLength(50);
+    expect(screen.queryByText('No history matches your search.')).not.toBeInTheDocument();
   });
 });
 

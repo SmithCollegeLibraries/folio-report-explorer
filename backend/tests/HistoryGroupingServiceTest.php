@@ -288,7 +288,6 @@ historyGroupingCase('search includes SQL text and does not search hidden metadat
     historyGroupingAssertSame(['sql-text-match'], array_column($service->list(['q' => 'sql-only-token'])['items'], 'jobId'), 'Displayed SQL text is searchable.');
     historyGroupingAssertSame(0, $service->list(['q' => 'hidden-prompt-token'])['total'], 'Hidden metadata is not searched across owners.');
 });
-
 historyGroupingCase('search handles zero, Unicode whitespace, the eight-term cap, multibyte truncation, and literal LIKE characters', function () use ($db, $service) {
     historyGroupingReset($db);
     historyGroupingJob($db, 'zero-term', 7, null, 'completed', '2026-07-19 10:00:00', null, 'Item 0 value');
@@ -297,6 +296,7 @@ historyGroupingCase('search handles zero, Unicode whitespace, the eight-term cap
     $longTerm = str_repeat('x', 199) . 'é';
     historyGroupingJob($db, 'multibyte-boundary', 7, null, 'completed', '2026-07-19 10:03:00', null, $longTerm);
     historyGroupingAssertSame(['zero-term'], array_column($service->list(['q' => '0'])['items'], 'jobId'), 'Zero is retained as a search term.');
+    historyGroupingAssertSame(['zero-term'], array_column($service->list(['q' => str_repeat(' ', 200) . '0'])['items'], 'jobId'), 'Leading spaces are trimmed before the 200-character limit.');
     historyGroupingAssertSame(['whitespace-terms'], array_column($service->list(['q' => "alpha\tbeta\ngamma"])['items'], 'jobId'), 'Tabs and newlines split terms.');
     historyGroupingAssertSame(1, $service->list(['q' => "alpha\u{00A0}beta"])['total'], 'Unicode whitespace splits terms.');
     historyGroupingAssertSame(['eight-terms'], array_column($service->list(['q' => 'one two three four five six seven eight absent'])['items'], 'jobId'), 'Only the first eight distinct terms are used.');
@@ -315,7 +315,7 @@ historyGroupingCase('search filters grouped run counts, chooses the newest match
     historyGroupingReset($db);
     historyGroupingJob($db, 'group-old-match', 7, 'search-group', 'completed', '2026-07-19 10:00:00', null, 'needle old');
     historyGroupingJob($db, 'group-active-match', 7, 'search-group', 'running', '2026-07-19 10:01:00', null, 'needle active');
-    historyGroupingJob($db, 'group-newest-miss', 7, 'search-group', 'completed', '2026-07-19 10:02:00', null, 'different text');
+    historyGroupingJob($db, 'group-newest-miss', 7, 'search-group', 'running', '2026-07-19 10:02:00', null, 'different text');
     historyGroupingJob($db, 'same-key-other-owner', 8, 'search-group', 'completed', '2026-07-19 10:03:00', null, 'needle other');
     $result = $service->list(['q' => 'needle']);
     historyGroupingAssertSame(2, $result['total'], 'The same key under another owner remains a separate matching row.');
@@ -386,13 +386,13 @@ CREATE TABLE query_jobs (
 )
 SQL
     )->execute();
-    $legacyDb->createCommand()->insert('query_jobs', [
-        'id' => 'legacy-match', 'sql_text' => 'SELECT 1', 'source' => 'manual', 'data_source' => 'folio',
-        'name' => 'legacy needle', 'user_id' => null, 'status' => 'completed', 'created_at' => '2026-07-19 10:00:00',
+    $legacyDb->createCommand()->batchInsert('query_jobs', ['id', 'name', 'status', 'created_at'], [
+        ['legacy-match', 'legacy needle', 'completed', '2026-07-19 10:00:00'],
+        ['legacy-no-match', 'legacy other', 'completed', '2026-07-19 10:01:00'],
     ])->execute();
     $legacy = (new HistoryGroupingService($legacyDb))->list(['q' => 'needle']);
     historyGroupingAssertSame(1, $legacy['total'], 'The optional group column does not prevent search.');
-    historyGroupingAssertSame('legacy-match', $legacy['items'][0]['jobId'], 'The legacy row is returned as a singleton.');
+    historyGroupingAssertSame(['legacy-match'], array_column($legacy['items'], 'jobId'), 'Only matching legacy rows are returned as singletons.');
     $legacyDb->close();
 });
 
