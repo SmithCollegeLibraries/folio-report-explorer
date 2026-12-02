@@ -19,6 +19,9 @@
 #
 set -euo pipefail
 
+readonly DEPLOY_SELF_RELOADED_GUARD="${DEPLOY_SCRIPT_RELOADED:-}"
+unset DEPLOY_SCRIPT_RELOADED
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
@@ -30,6 +33,7 @@ fi
 set -a
 source .env
 set +a
+unset DEPLOY_SCRIPT_RELOADED
 
 # Defaults
 APP_BASE_PATH="${APP_BASE_PATH:-}"
@@ -80,8 +84,18 @@ if [ -n "$APP_BASE_PATH" ] && [ "$VITE_BASE_PATH" != "$APP_BASE_PATH/" ]; then
 fi
 
 # ── 1. Pull latest code ────────────────────────────────────────────
-echo "→ Pulling latest code..."
-git pull origin main
+if [ -n "$DEPLOY_SELF_RELOADED_GUARD" ]; then
+    echo "→ Pulled already; continuing with the updated deploy.sh."
+else
+    echo "→ Pulling latest code..."
+    DEPLOY_CHECKSUM_BEFORE="$(cksum "$SCRIPT_DIR/deploy.sh")"
+    git pull origin main
+    DEPLOY_CHECKSUM_AFTER="$(cksum "$SCRIPT_DIR/deploy.sh")"
+    if [ "$DEPLOY_CHECKSUM_BEFORE" != "$DEPLOY_CHECKSUM_AFTER" ]; then
+        echo "→ deploy.sh changed in this pull; restarting it..."
+        DEPLOY_SCRIPT_RELOADED=1 exec bash "$SCRIPT_DIR/deploy.sh" ${1+"$@"}
+    fi
+fi
 
 # ── 2. Install Composer (local phar) if needed ─────────────────────
 if [ ! -f composer.phar ]; then
@@ -263,6 +277,57 @@ if [ "${SEED_DB:-false}" = "true" ]; then
     echo "  Loaded: reports, training hints, saved queries"
 fi
 
+# ── 11. Restart workers when no jobs are active ─────────────────────
+WORKER_UNITS=(
+    folio-report-explorer-query-worker.service
+    folio-report-explorer-export-worker.service
+)
+print_worker_manual_command() {
+    echo "    sudo systemctl restart $1"
+}
+print_worker_manual_commands() {
+    for worker_unit in "${WORKER_UNITS[@]}"; do
+        print_worker_manual_command "$worker_unit"
+    done
+}
+restart_worker() {
+    local worker_unit="$1"
+    if sudo -n systemctl restart "$worker_unit" </dev/null; then
+        echo "  Restarted $worker_unit."
+    else
+        echo "  WARNING: could not restart $worker_unit; run: sudo systemctl restart $worker_unit"
+    fi
+}
+report_worker_check_failure() {
+    local job_check_status="$1"
+    local worker_unit="$2"
+    if [ "$job_check_status" -eq 3 ]; then
+        echo "  Skipped worker restart for $worker_unit: jobs are running (see above). Restart it when they finish:"
+    else
+        echo "  WARNING: could not check for running jobs; worker restart for $worker_unit skipped. Restart it by hand:"
+    fi
+    print_worker_manual_command "$worker_unit"
+}
+
+echo "→ Checking active jobs before restarting workers..."
+if php backend/yii deploy/active-jobs; then
+    restart_worker "${WORKER_UNITS[0]}"
+    if php backend/yii deploy/active-jobs; then
+        restart_worker "${WORKER_UNITS[1]}"
+    else
+        JOB_CHECK_STATUS=$?
+        report_worker_check_failure "$JOB_CHECK_STATUS" "${WORKER_UNITS[1]}"
+    fi
+else
+    JOB_CHECK_STATUS=$?
+    if [ "$JOB_CHECK_STATUS" -eq 3 ]; then
+        echo "  Skipped worker restart: jobs are running (see above). Restart both workers when they finish:"
+    else
+        echo "  WARNING: could not check for running jobs; worker restart skipped. Restart both workers by hand:"
+    fi
+    print_worker_manual_commands
+fi
+
 # ── Done ───────────────────────────────────────────────────────────
 echo ""
 echo "=== Deploy complete! ==="
@@ -281,8 +346,8 @@ echo ""
 echo "  Data cleanup (add to cron):"
 echo "    0 3 * * 0 cd $SCRIPT_DIR && php backend/yii cleanup/run"
 echo ""
-echo "  Worker processes (systemd):"
-echo "    sudo systemctl restart folio-report-explorer-query-worker folio-report-explorer-export-worker"
+echo "  Worker processes (systemd), to restart by hand (if step 11 skipped or failed, or after .env changes):"
+print_worker_manual_commands
 echo "    Workers load .env only at start; restart them after deploys or .env changes."
 echo ""
 echo "  No systemd units? Fallback:"
