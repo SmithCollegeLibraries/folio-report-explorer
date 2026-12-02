@@ -19,6 +19,9 @@
 #
 set -euo pipefail
 
+DEPLOY_RELOADED="${DEPLOY_SCRIPT_RELOADED:-}"
+unset DEPLOY_SCRIPT_RELOADED
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
@@ -30,6 +33,7 @@ fi
 set -a
 source .env
 set +a
+unset DEPLOY_SCRIPT_RELOADED
 
 # Defaults
 APP_BASE_PATH="${APP_BASE_PATH:-}"
@@ -80,8 +84,18 @@ if [ -n "$APP_BASE_PATH" ] && [ "$VITE_BASE_PATH" != "$APP_BASE_PATH/" ]; then
 fi
 
 # ── 1. Pull latest code ────────────────────────────────────────────
-echo "→ Pulling latest code..."
-git pull origin main
+if [ "$DEPLOY_RELOADED" = "1" ]; then
+    echo "→ Pulled already; continuing with the updated deploy.sh."
+else
+    echo "→ Pulling latest code..."
+    DEPLOY_CHECKSUM_BEFORE="$(cksum "$SCRIPT_DIR/deploy.sh")"
+    git pull origin main
+    DEPLOY_CHECKSUM_AFTER="$(cksum "$SCRIPT_DIR/deploy.sh")"
+    if [ "$DEPLOY_CHECKSUM_BEFORE" != "$DEPLOY_CHECKSUM_AFTER" ]; then
+        echo "→ deploy.sh changed in this pull; restarting it..."
+        DEPLOY_SCRIPT_RELOADED=1 exec bash "$SCRIPT_DIR/deploy.sh" ${1+"$@"}
+    fi
+fi
 
 # ── 2. Install Composer (local phar) if needed ─────────────────────
 if [ ! -f composer.phar ]; then
@@ -263,6 +277,27 @@ if [ "${SEED_DB:-false}" = "true" ]; then
     echo "  Loaded: reports, training hints, saved queries"
 fi
 
+# ── 11. Restart workers when no jobs are active ─────────────────────
+echo "→ Checking active jobs before restarting workers..."
+if php backend/yii deploy/active-jobs; then
+    for unit in folio-report-explorer-query-worker.service folio-report-explorer-export-worker.service; do
+        if sudo -n systemctl restart "$unit" </dev/null; then
+            echo "  Restarted $unit."
+        else
+            echo "  WARNING: could not restart $unit; run: sudo systemctl restart $unit"
+        fi
+    done
+else
+    JOB_CHECK_STATUS=$?
+    if [ "$JOB_CHECK_STATUS" -eq 1 ]; then
+        echo "  Skipped worker restart: jobs are running (see above). Restart both workers when they finish:"
+    else
+        echo "  WARNING: could not check for running jobs; worker restart skipped. Restart both workers by hand:"
+    fi
+    echo "    sudo systemctl restart folio-report-explorer-query-worker.service"
+    echo "    sudo systemctl restart folio-report-explorer-export-worker.service"
+fi
+
 # ── Done ───────────────────────────────────────────────────────────
 echo ""
 echo "=== Deploy complete! ==="
@@ -281,8 +316,9 @@ echo ""
 echo "  Data cleanup (add to cron):"
 echo "    0 3 * * 0 cd $SCRIPT_DIR && php backend/yii cleanup/run"
 echo ""
-echo "  Worker processes (systemd):"
-echo "    sudo systemctl restart folio-report-explorer-query-worker folio-report-explorer-export-worker"
+echo "  Worker processes (systemd), to restart by hand (if step 11 skipped or failed, or after .env changes):"
+echo "    sudo systemctl restart folio-report-explorer-query-worker.service"
+echo "    sudo systemctl restart folio-report-explorer-export-worker.service"
 echo "    Workers load .env only at start; restart them after deploys or .env changes."
 echo ""
 echo "  No systemd units? Fallback:"
