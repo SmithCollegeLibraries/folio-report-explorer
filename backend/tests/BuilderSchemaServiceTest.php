@@ -18,6 +18,7 @@ require_once __DIR__ . '/../services/BuilderSchemaService.php';
 
 use app\services\BuilderRelationshipCatalogService;
 use app\services\BuilderSchemaService;
+use app\services\BuilderPathSearchService;
 
 function expectBuilderSchema($condition, string $message): void
 {
@@ -128,7 +129,7 @@ foreach ($relationshipIds as $index => $relationshipId) {
     ];
 }
 
-$paths = BuilderSchemaService::findAllPathsInCatalog(
+$paths = BuilderPathSearchService::findAllPathsInCatalog(
     $parallelCatalog,
     'inventory.item__t',
     'inventory.location__t'
@@ -138,7 +139,7 @@ expectBuilderSchema($paths[0]['joins'][0]['relationship_id'] === $relationshipId
 expectBuilderSchema($paths[1]['joins'][0]['relationship_id'] === $relationshipIds[1], 'Non-default paths must be ordered by relationship ID.');
 expectBuilderSchema($paths[2]['joins'][0]['relationship_id'] === $relationshipIds[2], 'All parallel relationship variants must be retained.');
 
-$reversePaths = BuilderSchemaService::findAllPathsInCatalog(
+$reversePaths = BuilderPathSearchService::findAllPathsInCatalog(
     $parallelCatalog,
     'inventory.location__t',
     'inventory.item__t'

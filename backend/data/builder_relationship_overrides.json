@@ -24,6 +24,278 @@
       "toColumn": "id",
       "label": "Temporary location",
       "default": false
+    },
+    {
+      "fromTable": "inventory.instance__t",
+      "fromColumn": "status_id",
+      "toTable": "inventory.instance_status__t",
+      "toColumn": "id",
+      "label": "Instance status",
+      "default": false
+    },
+    {
+      "fromTable": "inventory.instance__t",
+      "fromColumn": "mode_of_issuance_id",
+      "toTable": "inventory.mode_of_issuance__t",
+      "toColumn": "id",
+      "label": "Mode of issuance",
+      "default": false
+    },
+    {
+      "fromTable": "inventory.holdings_record__t",
+      "fromColumn": "holdings_type_id",
+      "toTable": "inventory.holdings_type__t",
+      "toColumn": "id",
+      "label": "Holdings type",
+      "default": false
+    },
+    {
+      "fromTable": "inventory.holdings_record__t",
+      "fromColumn": "call_number_type_id",
+      "toTable": "inventory.call_number_type__t",
+      "toColumn": "id",
+      "label": "Call number type",
+      "default": false
+    },
+    {
+      "fromTable": "inventory.holdings_record__t",
+      "fromColumn": "ill_policy_id",
+      "toTable": "inventory.ill_policy__t",
+      "toColumn": "id",
+      "label": "ILL policy",
+      "default": false
+    },
+    {
+      "fromTable": "inventory.holdings_record__t",
+      "fromColumn": "temporary_location_id",
+      "toTable": "inventory.location__t",
+      "toColumn": "id",
+      "label": "Temporary location",
+      "default": false
+    },
+    {
+      "fromTable": "inventory.item__t",
+      "fromColumn": "item_damaged_status_id",
+      "toTable": "inventory.item_damaged_status__t",
+      "toColumn": "id",
+      "label": "Damaged status",
+      "default": false
+    },
+    {
+      "fromTable": "inventory.item__t",
+      "fromColumn": "temporary_loan_type_id",
+      "toTable": "inventory.loan_type__t",
+      "toColumn": "id",
+      "label": "Temporary loan type",
+      "default": false
+    },
+    {
+      "fromTable": "inventory.item__t",
+      "fromColumn": "item_level_call_number_type_id",
+      "toTable": "inventory.call_number_type__t",
+      "toColumn": "id",
+      "label": "Item call number type",
+      "default": false
+    },
+    {
+      "fromTable": "inventory.item__t",
+      "fromColumn": "effective_call_number_components__type_id",
+      "toTable": "inventory.call_number_type__t",
+      "toColumn": "id",
+      "label": "Effective call number type",
+      "default": true
+    },
+    {
+      "fromTable": "inventory.item__t",
+      "fromColumn": "in_transit_destination_service_point_id",
+      "toTable": "inventory.service_point__t",
+      "toColumn": "id",
+      "label": "Transit service point",
+      "default": false
+    },
+    {
+      "fromTable": "inventory.item__t",
+      "fromColumn": "last_check_in__service_point_id",
+      "toTable": "inventory.service_point__t",
+      "toColumn": "id",
+      "label": "Last check-in service point",
+      "default": true
+    },
+    {
+      "fromTable": "inventory.instance_relationship__t",
+      "fromColumn": "sub_instance_id",
+      "toTable": "inventory.instance__t",
+      "toColumn": "id",
+      "label": "Sub-instance",
+      "default": false
+    },
+    {
+      "fromTable": "inventory.instance_relationship__t",
+      "fromColumn": "super_instance_id",
+      "toTable": "inventory.instance__t",
+      "toColumn": "id",
+      "label": "Super-instance",
+      "default": true
+    },
+    {
+      "fromTable": "inventory.instance_relationship__t",
+      "fromColumn": "instance_relationship_type_id",
+      "toTable": "inventory.instance_relationship_type__t",
+      "toColumn": "id",
+      "label": "Relationship type",
+      "default": false
+    },
+    {
+      "fromTable": "inventory.preceding_suceeding_titles__t",
+      "fromColumn": "succeeding_instance_id",
+      "toTable": "inventory.instance__t",
+      "toColumn": "id",
+      "label": "Succeeding instance",
+      "default": false
+    },
+    {
+      "fromTable": "inventory.bound_width_parts__t",
+      "fromColumn": "item_id",
+      "toTable": "inventory.item__t",
+      "toColumn": "id",
+      "label": "Bound width item",
+      "default": false
+    },
+    {
+      "fromTable": "circulation.loan__t",
+      "fromColumn": "item_id",
+      "toTable": "inventory.item__t",
+      "toColumn": "id",
+      "label": "Loan item",
+      "default": false
+    },
+    {
+      "fromTable": "circulation.request__t",
+      "fromColumn": "item_id",
+      "toTable": "inventory.item__t",
+      "toColumn": "id",
+      "label": "Request item",
+      "default": false
+    },
+    {
+      "fromTable": "circulation.request__t",
+      "fromColumn": "holdings_record_id",
+      "toTable": "inventory.holdings_record__t",
+      "toColumn": "id",
+      "label": "Request holdings",
+      "default": false
+    },
+    {
+      "fromTable": "circulation.request__t",
+      "fromColumn": "instance_id",
+      "toTable": "inventory.instance__t",
+      "toColumn": "id",
+      "label": "Request instance",
+      "default": false
+    },
+    {
+      "fromTable": "circulation.check_in__t",
+      "fromColumn": "item_id",
+      "toTable": "inventory.item__t",
+      "toColumn": "id",
+      "label": "Check-in item",
+      "default": false
+    },
+    {
+      "fromTable": "orders.po_line__t",
+      "fromColumn": "instance_id",
+      "toTable": "inventory.instance__t",
+      "toColumn": "id",
+      "label": "PO line instance",
+      "default": false
+    },
+    {
+      "fromTable": "orders.pieces__t",
+      "fromColumn": "item_id",
+      "toTable": "inventory.item__t",
+      "toColumn": "id",
+      "label": "Piece item",
+      "default": false
+    },
+    {
+      "fromTable": "orders.pieces__t",
+      "fromColumn": "holding_id",
+      "toTable": "inventory.holdings_record__t",
+      "toColumn": "id",
+      "label": "Piece holdings",
+      "default": false
+    },
+    {
+      "fromTable": "orders.order_invoice_relationship__t",
+      "fromColumn": "invoice_id",
+      "toTable": "invoice.invoices__t",
+      "toColumn": "id",
+      "label": "Invoice link",
+      "default": false
+    },
+    {
+      "fromTable": "invoice.invoice_lines__t",
+      "fromColumn": "po_line_id",
+      "toTable": "orders.po_line__t",
+      "toColumn": "id",
+      "label": "Invoice line PO line",
+      "default": false
+    },
+    {
+      "fromTable": "finance.transaction__t",
+      "fromColumn": "from_fund_id",
+      "toTable": "finance.fund__t",
+      "toColumn": "id",
+      "label": "From fund",
+      "default": false
+    },
+    {
+      "fromTable": "finance.transaction__t",
+      "fromColumn": "expense_class_id",
+      "toTable": "finance.expense_class__t",
+      "toColumn": "id",
+      "label": "Transaction expense class",
+      "default": false
+    },
+    {
+      "fromTable": "finance.fund__t",
+      "fromColumn": "fund_type_id",
+      "toTable": "finance.fund_type__t",
+      "toColumn": "id",
+      "label": "Fund type",
+      "default": false
+    },
+    {
+      "fromTable": "inventory.holdings_record__t",
+      "fromColumn": "effective_location_id",
+      "toTable": "inventory.location__t",
+      "toColumn": "id",
+      "label": "Effective location",
+      "default": true
+    },
+    {
+      "fromTable": "inventory.preceding_suceeding_titles__t",
+      "fromColumn": "preceding_instance_id",
+      "toTable": "inventory.instance__t",
+      "toColumn": "id",
+      "label": "Preceding instance",
+      "default": true
+    },
+    {
+      "fromTable": "finance.transaction__t",
+      "fromColumn": "to_fund_id",
+      "toTable": "finance.fund__t",
+      "toColumn": "id",
+      "label": "To fund",
+      "default": true
+    },
+    {
+      "fromTable": "inventory.item__t",
+      "fromColumn": "permanent_loan_type_id",
+      "toTable": "inventory.loan_type__t",
+      "toColumn": "id",
+      "label": "Permanent loan type",
+      "default": true
     }
   ]
 }

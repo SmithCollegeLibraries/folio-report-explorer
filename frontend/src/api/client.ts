@@ -113,7 +113,7 @@ export async function fetchTableDetail(
 }
 
 export function findPath(
-  from: string,
+  from: string | string[],
   to: string,
   all: boolean | undefined,
   maxDepth: number | undefined,
@@ -127,7 +127,7 @@ export function findPath(
   identity?: undefined,
 ): Promise<PathResponse>;
 export async function findPath(
-  from: string,
+  from: string | string[],
   to: string,
   all = false,
   maxDepth = 6,
@@ -135,7 +135,7 @@ export async function findPath(
 ): Promise<PathResponse | CanonicalPathResponse> {
   const { data } = await api.get('/path', {
     params: {
-      from,
+      from: Array.isArray(from) ? from.join(',') : from,
       to,
       all: all ? 1 : 0,
       maxDepth,

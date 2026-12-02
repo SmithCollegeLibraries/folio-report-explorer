@@ -761,7 +761,11 @@ describe('Builder', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Toggle holdings' }));
     await waitFor(() => expect(apiMocks.findPath).toHaveBeenCalledWith(
-      expect.any(String), 'inventory.holdings_record__t', false, 6, 'ldlite',
+      ['inventory.item__t', 'inventory.location__t'],
+      'inventory.holdings_record__t',
+      false,
+      6,
+      'ldlite',
     ));
     fireEvent.click(screen.getByRole('button', { name: 'Build SQL' }));
 
@@ -783,7 +787,7 @@ describe('Builder', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Toggle holdings' }));
     fireEvent.click(screen.getByRole('button', { name: /Joins/ }));
     await waitFor(() => expect(apiMocks.findPath).toHaveBeenLastCalledWith(
-      'inventory.item__t', 'inventory.location__t', false, 6, 'ldlite',
+      ['inventory.item__t'], 'inventory.location__t', false, 6, 'ldlite',
     ));
     fireEvent.click(screen.getByRole('button', { name: 'Build SQL' }));
     await waitFor(() => expect(apiMocks.buildQuery).toHaveBeenCalledTimes(1));

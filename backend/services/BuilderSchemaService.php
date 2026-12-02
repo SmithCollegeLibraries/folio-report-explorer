@@ -3,6 +3,7 @@
 namespace app\services;
 
 require_once __DIR__ . '/BuilderRelationshipCatalogService.php';
+require_once __DIR__ . '/BuilderPathSearchService.php';
 require_once __DIR__ . '/FolioSchemaService.php';
 
 final class BuilderSchemaService
@@ -57,33 +58,11 @@ final class BuilderSchemaService
         if ($from === null || $to === null) {
             return null;
         }
-        if ($from === $to) {
-            return self::formatPath([], $from);
-        }
-
-        $catalog = self::catalog();
-        $adjacency = self::buildAdjacency($catalog);
-        $queue = [[$from, [], [$from]]];
-        $visited = [$from => true];
-
-        while (!empty($queue)) {
-            list($current, $path, $chain) = array_shift($queue);
-            foreach (($adjacency[$current] ?? []) as $edge) {
-                $neighbour = $edge['neighbour'];
-                if (isset($visited[$neighbour])) {
-                    continue;
-                }
-                $newPath = array_merge($path, [$edge['relationship']]);
-                $newChain = array_merge($chain, [$neighbour]);
-                if ($neighbour === $to) {
-                    return self::formatPath($newPath, $from, $newChain);
-                }
-                $visited[$neighbour] = true;
-                $queue[] = [$neighbour, $newPath, $newChain];
-            }
-        }
-
-        return null;
+        return BuilderPathSearchService::findShortestPath(
+            BuilderPathSearchService::prepare(self::catalog()),
+            [$from],
+            [$to]
+        );
     }
 
     public static function findAllPaths(string $from, string $to, int $maxDepth = 6): array
@@ -94,54 +73,7 @@ final class BuilderSchemaService
             return [];
         }
 
-        return self::findAllPathsInCatalog(self::catalog(), $from, $to, $maxDepth);
-    }
-
-    public static function findAllPathsInCatalog(
-        array $catalog,
-        string $from,
-        string $to,
-        int $maxDepth = 6
-    ): array {
-        if ($from === $to || $maxDepth < 1) {
-            return [];
-        }
-
-        $adjacency = self::buildAdjacency($catalog);
-        if (!isset($adjacency[$from]) || !isset($adjacency[$to])) {
-            return [];
-        }
-
-        $paths = [];
-        self::findPaths(
-            $adjacency,
-            $from,
-            $to,
-            $maxDepth,
-            [],
-            [$from],
-            [$from => true],
-            $paths
-        );
-
-        usort($paths, function (array $left, array $right): int {
-            if ($left['hops'] !== $right['hops']) {
-                return $left['hops'] < $right['hops'] ? -1 : 1;
-            }
-            foreach ($left['joins'] as $index => $leftJoin) {
-                $rightJoin = $right['joins'][$index];
-                if ($leftJoin['is_default'] !== $rightJoin['is_default']) {
-                    return $leftJoin['is_default'] ? -1 : 1;
-                }
-                $comparison = strcmp($leftJoin['relationship_id'], $rightJoin['relationship_id']);
-                if ($comparison !== 0) {
-                    return $comparison;
-                }
-            }
-            return 0;
-        });
-
-        return $paths;
+        return BuilderPathSearchService::findAllPathsInCatalog(self::catalog(), $from, $to, $maxDepth);
     }
 
     public static function getRelationship(string $relationshipId): ?array
@@ -152,22 +84,7 @@ final class BuilderSchemaService
 
     public static function chooseDefaultRelationshipId(array $catalog, string $pairId): ?string
     {
-        if (isset($catalog['defaults_by_pair'][$pairId])) {
-            return (string)$catalog['defaults_by_pair'][$pairId];
-        }
-
-        $candidateIds = [];
-        foreach (($catalog['relationships_by_id'] ?? []) as $relationship) {
-            if (($relationship['pair_id'] ?? null) !== $pairId) {
-                continue;
-            }
-            if (!empty($relationship['is_default'])) {
-                return (string)$relationship['relationship_id'];
-            }
-            $candidateIds[] = (string)$relationship['relationship_id'];
-        }
-        sort($candidateIds, SORT_STRING);
-        return $candidateIds[0] ?? null;
+        return BuilderPathSearchService::chooseDefaultRelationshipId($catalog, $pairId);
     }
 
     public static function legacyNameFor(string $physicalName): ?string
@@ -284,98 +201,6 @@ final class BuilderSchemaService
         }
 
         return $legacyDetail;
-    }
-
-    private static function buildAdjacency(array $catalog): array
-    {
-        $adjacency = [];
-        foreach (($catalog['relationships_by_id'] ?? []) as $relationship) {
-            $from = $relationship['from_table'];
-            $to = $relationship['to_table'];
-            $defaultId = self::chooseDefaultRelationshipId($catalog, $relationship['pair_id']);
-            $relationship['is_default'] = $relationship['relationship_id'] === $defaultId;
-            $adjacency[$from][] = ['neighbour' => $to, 'relationship' => $relationship];
-            $adjacency[$to][] = ['neighbour' => $from, 'relationship' => $relationship];
-        }
-
-        foreach ($adjacency as &$edges) {
-            usort($edges, function (array $left, array $right): int {
-                $leftRelationship = $left['relationship'];
-                $rightRelationship = $right['relationship'];
-                if ($leftRelationship['is_default'] !== $rightRelationship['is_default']) {
-                    return $leftRelationship['is_default'] ? -1 : 1;
-                }
-                return strcmp($leftRelationship['relationship_id'], $rightRelationship['relationship_id']);
-            });
-        }
-        unset($edges);
-
-        return $adjacency;
-    }
-
-    private static function findPaths(
-        array $adjacency,
-        string $current,
-        string $target,
-        int $maxDepth,
-        array $relationships,
-        array $chain,
-        array $visited,
-        array &$paths
-    ): void {
-        if (count($relationships) >= $maxDepth) {
-            return;
-        }
-
-        foreach (($adjacency[$current] ?? []) as $edge) {
-            $neighbour = $edge['neighbour'];
-            if (isset($visited[$neighbour])) {
-                continue;
-            }
-
-            $newRelationships = array_merge($relationships, [$edge['relationship']]);
-            $newChain = array_merge($chain, [$neighbour]);
-            if ($neighbour === $target) {
-                $paths[] = self::formatPath($newRelationships, $chain[0], $newChain);
-                continue;
-            }
-
-            $newVisited = $visited;
-            $newVisited[$neighbour] = true;
-            self::findPaths(
-                $adjacency,
-                $neighbour,
-                $target,
-                $maxDepth,
-                $newRelationships,
-                $newChain,
-                $newVisited,
-                $paths
-            );
-        }
-    }
-
-    private static function formatPath(array $relationships, string $start, ?array $chain = null): array
-    {
-        $chain = $chain ?? [$start];
-        $joins = [];
-        $sqlParts = [];
-        foreach ($relationships as $index => $relationship) {
-            $joins[] = array_merge($relationship, [
-                'foreign_key' => $relationship['label'],
-            ]);
-            $joinedTable = $chain[$index + 1];
-            $sqlParts[] = 'JOIN ' . $joinedTable
-                . "\n  ON " . $relationship['to_table'] . '.' . $relationship['to_column']
-                . ' = ' . $relationship['from_table'] . '.' . $relationship['from_column'];
-        }
-
-        return [
-            'chain' => $chain,
-            'hops' => count($relationships),
-            'joins' => $joins,
-            'sql_fragment' => implode("\n", $sqlParts),
-        ];
     }
 
     private static function projectParentRelationship(array $relationship): array

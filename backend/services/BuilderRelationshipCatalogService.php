@@ -114,13 +114,21 @@ final class BuilderRelationshipCatalogService
         array $overlay
     ): array {
         $columnsByTable = BuilderSubtableRelationshipService::columnsByTable($columnsByTable, $subtables);
-        return self::build(
+        $catalog = self::build(
             $legacyRelationships,
             $mapping,
             $columnsByTable,
             $overlay,
             BuilderSubtableRelationshipService::build($subtables, $columnsByTable)
         );
+        $catalog['subtable_parents'] = [];
+        foreach ($subtables as $subtable => $info) {
+            $parent = $info['parent'] ?? null;
+            if (is_string($parent) && $parent !== '') {
+                $catalog['subtable_parents'][$subtable] = $parent;
+            }
+        }
+        return $catalog;
     }
 
     private static function mergeCandidate(array &$relationshipsById, array &$warnings, array $columnsByTable, array $candidate): void

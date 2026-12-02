@@ -6,6 +6,7 @@ use Yii;
 use yii\web\Controller;
 use yii\web\Response;
 use app\services\BuilderQueryDefinitionNormalizerService;
+use app\services\BuilderPathSearchService;
 use app\services\BuilderSchemaService;
 use app\services\FolioSchemaService;
 use app\services\SqlBuilderService;
@@ -1078,24 +1079,53 @@ class FolioQueryController extends Controller
         }
 
         if ($this->usesLdliteBuilderIdentity()) {
+            $sourceNames = is_array($from) ? $from : explode(',', (string)$from);
+            $sourceNames = array_values(array_unique(array_filter(array_map(function ($source): string {
+                return trim((string)$source);
+            }, $sourceNames), function (string $source): bool {
+                return $source !== '';
+            })));
+            $catalog = BuilderSchemaService::catalog();
+            $search = BuilderPathSearchService::prepare($catalog);
+            $sources = [];
+            foreach ($sourceNames as $source) {
+                $sources[] = BuilderSchemaService::physicalNameFor($source)
+                    ?? (isset($search['adjacency'][$source]) ? $source : null);
+            }
+            $sources = array_values(array_unique($sources));
+            $target = BuilderSchemaService::physicalNameFor((string)$to)
+                ?? (isset($search['adjacency'][$to]) ? (string)$to : null);
+            if (in_array(null, $sources, true) || empty($sources) || $target === null) {
+                Yii::$app->response->statusCode = 404;
+                return ['error' => 'One or more path tables were not found'];
+            }
             if ($all) {
-                $paths = BuilderSchemaService::findAllPaths($from, $to, $maxDepth);
+                if (count($sources) > 1) {
+                    Yii::$app->response->statusCode = 400;
+                    return ['error' => 'All-path search requires one "from" table'];
+                }
+                $paths = BuilderPathSearchService::findAllPathsInCatalog(
+                    $catalog,
+                    $sources[0],
+                    $target,
+                    $maxDepth
+                );
                 return [
                     'from' => $from,
-                    'to' => $to,
+                    'to' => $target,
                     'total_paths' => count($paths),
                     'paths' => $paths,
                 ];
             }
 
-            $path = BuilderSchemaService::findShortestPath($from, $to);
+            $path = BuilderPathSearchService::findShortestPath($search, $sources, [$target]);
             if ($path === null) {
                 Yii::$app->response->statusCode = 404;
-                return ['error' => "No FK path found between '$from' and '$to'"];
+                return ['error' => "No FK path found from the selected tables to '$target'"];
             }
             return [
                 'from' => $from,
-                'to' => $to,
+                'to' => $target,
                 'path' => $path,
             ];
         }
