@@ -152,4 +152,133 @@ expectCatalog(
     'An invalid overlay entry must surface a safe catalog warning.'
 );
 
+$committedOverlay = BuilderRelationshipCatalogService::loadOverlay(
+    __DIR__ . '/../data/builder_relationship_overrides.json'
+);
+$syntheticColumns = [];
+foreach ($committedOverlay['relationships'] as $entry) {
+    $fromTable = $entry['fromTable'];
+    $fromColumn = $entry['fromColumn'];
+    $toTable = $entry['toTable'];
+    foreach ([[$fromTable, $fromColumn], [$toTable, $entry['toColumn']]] as $endpoint) {
+        list($table, $column) = $endpoint;
+        if (!isset($syntheticColumns[$table])) {
+            $syntheticColumns[$table] = [];
+        }
+        $present = false;
+        foreach ($syntheticColumns[$table] as $definition) {
+            if ($definition['name'] === $column) {
+                $present = true;
+                break;
+            }
+        }
+        if (!$present) {
+            $syntheticColumns[$table][] = ['name' => $column, 'type' => 'uuid'];
+        }
+    }
+}
+
+$expectedRelationships = [
+    'inventory.instance__t.status_id->inventory.instance_status__t.id',
+    'inventory.instance__t.mode_of_issuance_id->inventory.mode_of_issuance__t.id',
+    'inventory.holdings_record__t.holdings_type_id->inventory.holdings_type__t.id',
+    'inventory.holdings_record__t.call_number_type_id->inventory.call_number_type__t.id',
+    'inventory.holdings_record__t.ill_policy_id->inventory.ill_policy__t.id',
+    'inventory.holdings_record__t.temporary_location_id->inventory.location__t.id',
+    'inventory.item__t.item_damaged_status_id->inventory.item_damaged_status__t.id',
+    'inventory.item__t.temporary_loan_type_id->inventory.loan_type__t.id',
+    'inventory.item__t.item_level_call_number_type_id->inventory.call_number_type__t.id',
+    'inventory.item__t.effective_call_number_components__type_id->inventory.call_number_type__t.id',
+    'inventory.item__t.in_transit_destination_service_point_id->inventory.service_point__t.id',
+    'inventory.item__t.last_check_in__service_point_id->inventory.service_point__t.id',
+    'inventory.instance_relationship__t.sub_instance_id->inventory.instance__t.id',
+    'inventory.instance_relationship__t.super_instance_id->inventory.instance__t.id',
+    'inventory.instance_relationship__t.instance_relationship_type_id->inventory.instance_relationship_type__t.id',
+    'inventory.preceding_suceeding_titles__t.succeeding_instance_id->inventory.instance__t.id',
+    'inventory.bound_width_parts__t.item_id->inventory.item__t.id',
+    'circulation.loan__t.item_id->inventory.item__t.id',
+    'circulation.request__t.item_id->inventory.item__t.id',
+    'circulation.request__t.holdings_record_id->inventory.holdings_record__t.id',
+    'circulation.request__t.instance_id->inventory.instance__t.id',
+    'circulation.check_in__t.item_id->inventory.item__t.id',
+    'orders.po_line__t.instance_id->inventory.instance__t.id',
+    'orders.pieces__t.item_id->inventory.item__t.id',
+    'orders.pieces__t.holding_id->inventory.holdings_record__t.id',
+    'orders.order_invoice_relationship__t.invoice_id->invoice.invoices__t.id',
+    'invoice.invoice_lines__t.po_line_id->orders.po_line__t.id',
+    'finance.transaction__t.from_fund_id->finance.fund__t.id',
+    'finance.transaction__t.expense_class_id->finance.expense_class__t.id',
+    'finance.fund__t.fund_type_id->finance.fund_type__t.id',
+];
+$reviewedCatalog = BuilderRelationshipCatalogService::build(
+    [],
+    [],
+    $syntheticColumns,
+    $committedOverlay
+);
+expectCatalog(
+    count($reviewedCatalog['relationships_by_id']) === 36,
+    'The overlay must contain the 30 reviewed links plus six existing/default alternatives.'
+);
+foreach ($expectedRelationships as $relationshipId) {
+    expectCatalog(
+        isset($reviewedCatalog['relationships_by_id'][$relationshipId]),
+        'The catalog must include reviewed relationship ' . $relationshipId . '.'
+    );
+}
+
+$expectedDefaults = [
+    BuilderRelationshipCatalogService::pairId('inventory.item__t', 'inventory.location__t')
+        => 'inventory.item__t.effective_location_id->inventory.location__t.id',
+    BuilderRelationshipCatalogService::pairId('inventory.holdings_record__t', 'inventory.location__t')
+        => 'inventory.holdings_record__t.effective_location_id->inventory.location__t.id',
+    BuilderRelationshipCatalogService::pairId('inventory.preceding_suceeding_titles__t', 'inventory.instance__t')
+        => 'inventory.preceding_suceeding_titles__t.preceding_instance_id->inventory.instance__t.id',
+    BuilderRelationshipCatalogService::pairId('inventory.instance_relationship__t', 'inventory.instance__t')
+        => 'inventory.instance_relationship__t.super_instance_id->inventory.instance__t.id',
+    BuilderRelationshipCatalogService::pairId('inventory.item__t', 'inventory.call_number_type__t')
+        => 'inventory.item__t.effective_call_number_components__type_id->inventory.call_number_type__t.id',
+    BuilderRelationshipCatalogService::pairId('inventory.item__t', 'inventory.service_point__t')
+        => 'inventory.item__t.last_check_in__service_point_id->inventory.service_point__t.id',
+    BuilderRelationshipCatalogService::pairId('finance.transaction__t', 'finance.fund__t')
+        => 'finance.transaction__t.to_fund_id->finance.fund__t.id',
+];
+foreach ($expectedDefaults as $pairId => $relationshipId) {
+    expectCatalog(
+        $reviewedCatalog['defaults_by_pair'][$pairId] === $relationshipId,
+        'The curated default for ' . $pairId . ' must be ' . $relationshipId . '.'
+    );
+}
+
+$columnsWithoutLoanItem = $syntheticColumns;
+$columnsWithoutLoanItem['circulation.loan__t'] = array_values(array_filter(
+    $columnsWithoutLoanItem['circulation.loan__t'],
+    function (array $column): bool { return $column['name'] !== 'item_id'; }
+));
+$missingReviewedCatalog = BuilderRelationshipCatalogService::build(
+    [],
+    [],
+    $columnsWithoutLoanItem,
+    $committedOverlay
+);
+expectCatalog(
+    count($missingReviewedCatalog['relationships_by_id']) === 35
+        && !isset($missingReviewedCatalog['relationships_by_id']['circulation.loan__t.item_id->inventory.item__t.id']),
+    'A missing reviewed column must skip only its own relationship.'
+);
+foreach ($expectedRelationships as $relationshipId) {
+    if ($relationshipId === 'circulation.loan__t.item_id->inventory.item__t.id') {
+        continue;
+    }
+    expectCatalog(
+        isset($missingReviewedCatalog['relationships_by_id'][$relationshipId]),
+        'A missing column must preserve other reviewed relationship ' . $relationshipId . '.'
+    );
+}
+expectCatalog(
+    count($missingReviewedCatalog['warnings']) === 1
+        && strpos($missingReviewedCatalog['warnings'][0], 'circulation.loan__t.item_id') !== false,
+    'A missing reviewed column must produce one isolated warning.'
+);
+
 fwrite(STDOUT, "Builder relationship catalog test passed\n");

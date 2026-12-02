@@ -240,7 +240,12 @@ final class BuilderQueryDefinitionNormalizerService
             $defaultsById[$selected['relationship_id']] = $selected;
         }
 
-        $adjacency = self::buildAdjacency($defaultsById);
+        $searchCatalog = $catalog;
+        $searchCatalog['relationships_by_id'] = $defaultsById;
+        $searchCatalog['defaults_by_pair'] = [];
+        foreach ($defaultsById as $relationshipId => $relationship) {
+            $searchCatalog['defaults_by_pair'][$relationship['pair_id']] = $relationshipId;
+        }
         $treeNodes = [(string)$canonicalTables[0] => true];
         $treeRelationships = [];
         foreach (array_slice($canonicalTables, 1) as $target) {
@@ -248,13 +253,17 @@ final class BuilderQueryDefinitionNormalizerService
             if (isset($treeNodes[$target])) {
                 continue;
             }
-            $path = self::findPathToTree($target, $treeNodes, $adjacency);
+            $path = BuilderSchemaService::findShortestPathInCatalog(
+                $searchCatalog,
+                $target,
+                array_keys($treeNodes)
+            );
             if ($path === null) {
                 throw new \InvalidArgumentException(
                     'Cannot resolve reviewed Builder relationships for all selected canonical tables.'
                 );
             }
-            foreach ($path as $relationship) {
+            foreach ($path['joins'] as $relationship) {
                 $relationshipId = (string)$relationship['relationship_id'];
                 $treeRelationships[$relationshipId] = $relationship;
                 $treeNodes[(string)$relationship['from_table']] = true;
@@ -413,53 +422,6 @@ final class BuilderQueryDefinitionNormalizerService
                 );
             }
         }
-    }
-
-    private static function buildAdjacency(array $relationshipsById): array
-    {
-        $adjacency = [];
-        foreach ($relationshipsById as $relationship) {
-            $fromTable = (string)$relationship['from_table'];
-            $toTable = (string)$relationship['to_table'];
-            $adjacency[$fromTable][] = ['table' => $toTable, 'relationship' => $relationship];
-            $adjacency[$toTable][] = ['table' => $fromTable, 'relationship' => $relationship];
-        }
-        foreach ($adjacency as &$edges) {
-            usort($edges, function (array $left, array $right): int {
-                $tableComparison = strcmp($left['table'], $right['table']);
-                return $tableComparison !== 0 ? $tableComparison : strcmp(
-                    $left['relationship']['relationship_id'],
-                    $right['relationship']['relationship_id']
-                );
-            });
-        }
-        unset($edges);
-        return $adjacency;
-    }
-
-    private static function findPathToTree(
-        string $target,
-        array $treeNodes,
-        array $adjacency
-    ): ?array {
-        $queue = [[$target, []]];
-        $visited = [$target => true];
-        while (!empty($queue)) {
-            list($table, $path) = array_shift($queue);
-            foreach (($adjacency[$table] ?? []) as $edge) {
-                $neighbour = $edge['table'];
-                if (isset($visited[$neighbour])) {
-                    continue;
-                }
-                $nextPath = array_merge($path, [$edge['relationship']]);
-                if (isset($treeNodes[$neighbour])) {
-                    return $nextPath;
-                }
-                $visited[$neighbour] = true;
-                $queue[] = [$neighbour, $nextPath];
-            }
-        }
-        return null;
     }
 
     private static function pairId(string $leftTable, string $rightTable): string

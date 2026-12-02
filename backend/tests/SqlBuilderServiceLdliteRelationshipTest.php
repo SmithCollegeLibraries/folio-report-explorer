@@ -76,6 +76,7 @@ require_once __DIR__ . '/../services/BuilderQueryDefinitionNormalizerService.php
 
 use app\services\BuilderQueryDefinitionNormalizerService;
 use app\services\SqlBuilderService;
+use app\services\BuilderRelationshipCatalogService;
 
 function expectSqlContains(string $sql, string $fragment): void
 {
@@ -90,6 +91,8 @@ $mapping = [
     'inventory.location__t' => 'inventory_locations',
     'inventory.holdings_record__t' => 'inventory_holdings',
     'inventory.instance__t' => 'inventory_instances',
+    'circulation.loan__t' => 'circulation_loans',
+    'orders.po_line__t' => 'po_lines',
 ];
 
 $relationships = [];
@@ -237,5 +240,130 @@ if ($autoMultiHopResult['sql'] !== $multiHopResult['sql']) {
     fwrite(STDERR, "Automatic multi-hop SQL must match the explicit reviewed path.\n");
     exit(1);
 }
+
+$loanItemId = 'circulation.loan__t.item_id->inventory.item__t.id';
+$loanRouteRelationships = [
+    $loanItemId => [
+        'from_table' => 'circulation.loan__t',
+        'from_column' => 'item_id',
+        'to_table' => 'inventory.item__t',
+        'to_column' => 'id',
+    ],
+    $itemHoldingsId => [
+        'from_table' => 'inventory.item__t',
+        'from_column' => 'holdings_record_id',
+        'to_table' => 'inventory.holdings_record__t',
+        'to_column' => 'id',
+    ],
+    $holdingsInstanceId => [
+        'from_table' => 'inventory.holdings_record__t',
+        'from_column' => 'instance_id',
+        'to_table' => 'inventory.instance__t',
+        'to_column' => 'id',
+    ],
+];
+$reviewedRouteCatalog = [
+    'relationships_by_id' => [],
+    'defaults_by_pair' => [],
+    'subtable_parents' => [],
+];
+foreach ($loanRouteRelationships as $relationshipId => $relationship) {
+    $pairId = BuilderRelationshipCatalogService::pairId(
+        $relationship['from_table'],
+        $relationship['to_table']
+    );
+    $reviewedRouteCatalog['relationships_by_id'][$relationshipId] = array_merge(
+        $relationship,
+        [
+            'relationship_id' => $relationshipId,
+            'pair_id' => $pairId,
+            'label' => 'Reviewed route',
+            'is_default' => true,
+            'source' => 'overlay',
+        ]
+    );
+    $reviewedRouteCatalog['defaults_by_pair'][$pairId] = $relationshipId;
+}
+$poLineInstanceId = 'orders.po_line__t.instance_id->inventory.instance__t.id';
+$poLinePairId = BuilderRelationshipCatalogService::pairId(
+    'orders.po_line__t',
+    'inventory.instance__t'
+);
+$reviewedRouteCatalog['relationships_by_id'][$poLineInstanceId] = [
+    'relationship_id' => $poLineInstanceId,
+    'pair_id' => $poLinePairId,
+    'from_table' => 'orders.po_line__t',
+    'from_column' => 'instance_id',
+    'to_table' => 'inventory.instance__t',
+    'to_column' => 'id',
+    'label' => 'PO line instance',
+    'is_default' => true,
+    'source' => 'overlay',
+];
+$reviewedRouteCatalog['defaults_by_pair'][$poLinePairId] = $poLineInstanceId;
+
+$loanQuery = [
+    'schemaIdentity' => 'ldlite',
+    'tables' => ['circulation.loan__t', 'inventory.instance__t'],
+    'columns' => [
+        ['table' => 'circulation.loan__t', 'column' => 'item_id'],
+        ['table' => 'inventory.instance__t', 'column' => 'title'],
+    ],
+    'joins' => 'auto',
+    'limit' => 100,
+];
+$loanNormalized = BuilderQueryDefinitionNormalizerService::normalizeWithCatalog(
+    $loanQuery,
+    $mapping,
+    $reviewedRouteCatalog
+);
+$loanSql = SqlBuilderService::build($loanNormalized)['sql'];
+foreach ([
+    ['circulation.loan__t', 'item_id', 'inventory.item__t', 'id'],
+    ['inventory.item__t', 'holdings_record_id', 'inventory.holdings_record__t', 'id'],
+    ['inventory.holdings_record__t', 'instance_id', 'inventory.instance__t', 'id'],
+] as $join) {
+    preg_match('/(?:FROM|JOIN)\s+' . preg_quote($join[0], '/') . '\s+([A-Za-z_][A-Za-z0-9_]*)/', $loanSql, $fromAlias);
+    preg_match('/(?:FROM|JOIN)\s+' . preg_quote($join[2], '/') . '\s+([A-Za-z_][A-Za-z0-9_]*)/', $loanSql, $toAlias);
+    $forward = isset($fromAlias[1], $toAlias[1])
+        && strpos($loanSql, $fromAlias[1] . '.' . $join[1] . ' = ' . $toAlias[1] . '.' . $join[3]) !== false;
+    $reverse = isset($fromAlias[1], $toAlias[1])
+        && strpos($loanSql, $toAlias[1] . '.' . $join[3] . ' = ' . $fromAlias[1] . '.' . $join[1]) !== false;
+    if (!$forward && !$reverse) {
+        fwrite(STDERR, "Loan-to-instance SQL is missing a reviewed join column: " . implode(' / ', $join) . "\n{$loanSql}\n");
+        exit(1);
+    }
+}
+SqlBuilderService::validateSafety($loanSql);
+SqlBuilderService::validateTablePolicy($loanSql);
+
+$poLineQuery = [
+    'schemaIdentity' => 'ldlite',
+    'tables' => ['orders.po_line__t', 'inventory.instance__t'],
+    'columns' => [
+        ['table' => 'orders.po_line__t', 'column' => 'instance_id'],
+        ['table' => 'inventory.instance__t', 'column' => 'title'],
+    ],
+    'joins' => 'auto',
+    'limit' => 100,
+];
+$poLineNormalized = BuilderQueryDefinitionNormalizerService::normalizeWithCatalog(
+    $poLineQuery,
+    $mapping,
+    $reviewedRouteCatalog
+);
+$poLineSql = SqlBuilderService::build($poLineNormalized)['sql'];
+preg_match('/(?:FROM|JOIN)\s+orders\.po_line__t\s+([A-Za-z_][A-Za-z0-9_]*)/', $poLineSql, $poLineAlias);
+preg_match('/(?:FROM|JOIN)\s+inventory\.instance__t\s+([A-Za-z_][A-Za-z0-9_]*)/', $poLineSql, $instanceAlias);
+$poLineForward = isset($poLineAlias[1], $instanceAlias[1])
+    && strpos($poLineSql, $poLineAlias[1] . '.instance_id = ' . $instanceAlias[1] . '.id') !== false;
+$poLineReverse = isset($poLineAlias[1], $instanceAlias[1])
+    && strpos($poLineSql, $instanceAlias[1] . '.id = ' . $poLineAlias[1] . '.instance_id') !== false;
+if (!$poLineForward && !$poLineReverse) {
+    fwrite(STDERR, "PO line-to-instance SQL is missing the reviewed instance_id join.\n{$poLineSql}\n");
+    exit(1);
+}
+SqlBuilderService::validateSafety($poLineSql);
+SqlBuilderService::validateTablePolicy($poLineSql);
 
 fwrite(STDOUT, "SqlBuilderService LDLite relationship test passed\n");
