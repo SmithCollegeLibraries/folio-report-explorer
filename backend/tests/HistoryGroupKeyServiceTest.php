@@ -105,6 +105,77 @@ historyGroupKeyCase('final output mode and export kind participate in the group 
     }
 });
 
+historyGroupKeyCase('question normalization removes only the specified leading filler and punctuation', function () {
+    $cases = [
+        ['Please show me the reference books?', 'reference books'],
+        ['Can you tell me the Reference  books!', 'reference books'],
+        ['could you give me a report', 'report'],
+        ['would you show an item', 'item'],
+        ['please show a result', 'result'],
+        ['please find please the results', 'find the results'],
+        ['class a items in me', 'class a items in me'],
+        ['keep the a and me', 'keep the a and me'],
+        ["reference\u{00A0}books", 'reference books'],
+        ['3.5 1,000 10:30 books.', '3.5 1,000 10:30 books'],
+        ['٣.٥ ١,٠٠٠ ١٠:٣٠', '٣.٥ ١,٠٠٠ ١٠:٣٠'],
+        ["can't can’t stop", 'cant cant stop'],
+        ['“find”; (books) [and] {journals} ¿now¡', 'find books and journals now'],
+        ['loans > 10 < 11 = $2 + 3 - 4 % 5 / # *', 'loans > 10 < 11 = $2 + 3 - 4 % 5 / # *'],
+        ['LC class A', 'lc class a'],
+        ['MARC 998$a', 'marc 998$a'],
+    ];
+    foreach ($cases as $case) {
+        historyGroupKeyAssertSame($case[1], HistoryGroupKeyService::normalizeQuestion($case[0]), 'Normalize: ' . $case[0]);
+    }
+
+    if (HistoryGroupKeyService::buildForQuestion('loans > 10', 'folio', '') === HistoryGroupKeyService::buildForQuestion('loans < 10', 'folio', '')) {
+        throw new RuntimeException('Comparison operators must distinguish question keys.');
+    }
+    if (HistoryGroupKeyService::buildForQuestion('book', 'folio', '') === HistoryGroupKeyService::buildForQuestion('books', 'folio', '')) {
+        throw new RuntimeException('Question words must not be stemmed.');
+    }
+    if (class_exists('Normalizer')) {
+        historyGroupKeyAssertSame(
+            HistoryGroupKeyService::buildForQuestion("cafe\u{0301}", 'folio', ''),
+            HistoryGroupKeyService::buildForQuestion('café', 'folio', ''),
+            'NFC-equivalent questions should have equal keys.'
+        );
+    } else {
+        fwrite(STDOUT, "SKIP: NFC equivalence requires intl Normalizer.\n");
+    }
+    historyGroupKeyAssertSame('café', HistoryGroupKeyService::normalizeQuestion('CAFÉ'), 'Question case folds with UTF-8 lowercase.');
+});
+
+historyGroupKeyCase('empty and invalid questions produce no group key', function () {
+    historyGroupKeyAssertSame('', HistoryGroupKeyService::normalizeQuestion("bad\xFFutf8"), 'Invalid UTF-8 normalizes to empty.');
+    historyGroupKeyAssertSame(null, HistoryGroupKeyService::buildForQuestion("bad\xFFutf8", 'folio', null), 'Invalid UTF-8 has no key.');
+    historyGroupKeyAssertSame(null, HistoryGroupKeyService::buildForQuestion('show me', 'folio', null), 'A question reduced to no tokens has no key.');
+});
+
+historyGroupKeyCase('question keys include normalized source and campus with a stable digest', function () {
+    $defaultSource = HistoryGroupKeyService::buildForQuestion('café/books', null, null);
+    historyGroupKeyAssertSame($defaultSource, HistoryGroupKeyService::buildForQuestion('café/books', '', null), 'Empty source defaults to folio.');
+    historyGroupKeyAssertSame($defaultSource, HistoryGroupKeyService::buildForQuestion('café/books', 'FOLIO', null), 'FOLIO source folds to folio.');
+    historyGroupKeyAssertSame('be587d0977cc35f078fbd22f737fb1dc3c5cd7b7', $defaultSource, 'The key hashes kind, question, source, and campus.');
+
+    historyGroupKeyAssertSame(
+        HistoryGroupKeyService::buildForQuestion('books', 'local', 'Smith College'),
+        HistoryGroupKeyService::buildForQuestion('books', 'LOCAL', ' smith college '),
+        'Source and campus surrounding whitespace and case are normalized.'
+    );
+    if (HistoryGroupKeyService::buildForQuestion('books', 'local', '') === HistoryGroupKeyService::buildForQuestion('books', 'composite', '')) {
+        throw new RuntimeException('Local and composite must remain distinct data sources.');
+    }
+    foreach (['local', 'composite'] as $source) {
+        if (HistoryGroupKeyService::buildForQuestion('books', $source, '') === $defaultSource) {
+            throw new RuntimeException($source . ' must remain distinct from folio.');
+        }
+    }
+    if (HistoryGroupKeyService::buildForQuestion('books', 'folio', 'Smith College') === $defaultSource) {
+        throw new RuntimeException('A campus must distinguish its key from All Colleges.');
+    }
+});
+
 historyGroupKeyCase('group id is owner-specific and remains stable after its representative is deleted', function () {
     $key = HistoryGroupKeyService::build(12, [':term' => 'catalog'], 'worklist', 'table');
     $firstGroupId = HistoryGroupKeyService::groupId(7, $key);

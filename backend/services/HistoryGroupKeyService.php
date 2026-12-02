@@ -4,6 +4,72 @@ namespace app\services;
 
 final class HistoryGroupKeyService
 {
+    /**
+     * Normalize a question without merging distinct query terms or comparison operators.
+     */
+    public static function normalizeQuestion(string $question): string
+    {
+        if (!mb_check_encoding($question, 'UTF-8')) {
+            return '';
+        }
+        if (class_exists('Normalizer')) {
+            $normalized = \Normalizer::normalize($question, \Normalizer::FORM_C);
+            if ($normalized !== false) {
+                $question = $normalized;
+            }
+        }
+
+        $question = mb_strtolower($question, 'UTF-8');
+        $question = str_replace(["'", '’'], '', $question);
+        $question = preg_replace('/[?!;"“”()\[\]{}¿¡]/u', ' ', $question);
+        $question = preg_replace('/(?<!\p{Nd})[.,:]|[.,:](?!\p{Nd})/u', ' ', $question);
+        $tokens = preg_split('/\s+/u', $question, -1, PREG_SPLIT_NO_EMPTY);
+        if (!is_array($tokens)) {
+            return '';
+        }
+
+        $leadingFillers = ['please', 'show', 'tell', 'give', 'me', 'the', 'a', 'an'];
+        $leadingPairs = ['can you', 'could you', 'would you'];
+        while ($tokens !== []) {
+            if (in_array($tokens[0], $leadingFillers, true)) {
+                array_shift($tokens);
+                continue;
+            }
+            if (count($tokens) > 1 && in_array($tokens[0] . ' ' . $tokens[1], $leadingPairs, true)) {
+                array_splice($tokens, 0, 2);
+                continue;
+            }
+            break;
+        }
+
+        $tokens = array_values(array_filter($tokens, function ($token) {
+            return $token !== 'please';
+        }));
+        return implode(' ', $tokens);
+    }
+
+    /**
+     * Build a key for new Ask AI runs. Grouping ignores conversation and follow-up context, although
+     * follow-up context is stored for some runs. Saved refreshes use an empty campus; expanded groups
+     * show no SQL or error inline for failed or cancelled members.
+     */
+    public static function buildForQuestion(string $question, ?string $dataSource, ?string $campus): ?string
+    {
+        $normalized = self::normalizeQuestion($question);
+        if ($normalized === '') {
+            return null;
+        }
+        $dataSource = strtolower(trim((string) $dataSource));
+        $campus = mb_strtolower(trim((string) $campus), 'UTF-8');
+        $encoded = json_encode([
+            'kind' => 'nl',
+            'question' => $normalized,
+            'dataSource' => $dataSource === '' ? 'folio' : $dataSource,
+            'campus' => $campus,
+        ], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        return $encoded === false ? null : sha1($encoded);
+    }
+
     public static function build($reportTemplateId, array $boundParams, $exportKind, $outputMode): string
     {
         ksort($boundParams, SORT_STRING);

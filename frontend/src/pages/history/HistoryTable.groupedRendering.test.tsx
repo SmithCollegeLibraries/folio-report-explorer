@@ -35,6 +35,7 @@ function renderHistoryTable(
   items: HistoryGroupListItem[],
   expandedGroupIds = new Set<string>(),
   membersByGroup: Record<string, HistoryGroupResponse> = {},
+  onToggleGroup = vi.fn(),
 ) {
   return render(
     <HistoryTable
@@ -71,7 +72,7 @@ function renderHistoryTable(
       onToggleSelect={vi.fn()}
       expandedGroupIds={expandedGroupIds}
       membersByGroup={membersByGroup}
-      onToggleGroup={vi.fn()}
+      onToggleGroup={onToggleGroup}
     />,
   );
 }
@@ -127,6 +128,18 @@ describe('HistoryTable grouped rendering', () => {
 
     expect(memberCell).not.toBeNull();
     expect(memberCell).toHaveAttribute('colspan', String(visibleColumnCount));
+  });
+
+  it('toggles grouped Ask AI runs', async () => {
+    const user = userEvent.setup();
+    const representative = group({ source: 'nl', runCount: 3, name: 'Reference books' });
+    const onToggleGroup = vi.fn();
+    renderHistoryTable([representative], new Set(), {}, onToggleGroup);
+
+    const toggle = screen.getByRole('button', { name: 'Run 3 times' });
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await user.click(toggle);
+    expect(onToggleGroup).toHaveBeenCalledWith(representative);
   });
 
   it('disables report saves in list rows and expanded members with their eligibility reason', () => {

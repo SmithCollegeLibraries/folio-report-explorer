@@ -1505,6 +1505,11 @@ class FolioQueryController extends Controller
         // Create job
         $metadata = $this->buildQueryJobMetadata($body, $source);
         $job = QueryJob::createJob($sql, $params, $source, $dataSource, $metadata);
+        if ((string) $source === 'nl' && $job->hasAttribute('history_group_key')) {
+            $job->history_group_key = \app\services\HistoryGroupKeyService::buildForQuestion(
+                $metadata['originalPrompt'] ?? '', $job->getAttribute('data_source'), $metadata['resolvedContext']['campus'] ?? null
+            );
+        }
         $job->user_id = $this->getCurrentUserId();
         $job->name = $this->normalizeQueryJobName($body['name'] ?? null);
         $job->sql_hash = hash('sha256', $sql . json_encode($params));
@@ -4078,7 +4083,15 @@ class FolioQueryController extends Controller
             }
         }
 
-        $job = QueryJob::createJob($sql, $jobParams, $sq->source ?: 'builder', 'folio');
+        $metadata = $sq->source === 'nl' && trim((string) $sq->nl_prompt) !== ''
+            ? ['originalPrompt' => $sq->nl_prompt]
+            : null;
+        $job = QueryJob::createJob($sql, $jobParams, $sq->source ?: 'builder', 'folio', $metadata);
+        if ($metadata !== null && $job->hasAttribute('history_group_key')) {
+            $job->history_group_key = \app\services\HistoryGroupKeyService::buildForQuestion(
+                $sq->nl_prompt, $job->getAttribute('data_source'), null
+            );
+        }
         $job->name    = $this->normalizeQueryJobName($sq->name);
         $job->user_id = $userId;
         if (!$job->save()) {
