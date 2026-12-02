@@ -7,10 +7,17 @@ final class HistoryGroupKeyService
     public static function metadataArray($metadata): array
     {
         if (is_string($metadata)) {
-            $metadata = json_decode($metadata);
+            $json = $metadata;
+            $metadata = json_decode($json, true);
             if (is_string($metadata)) {
-                $metadata = json_decode($metadata);
+                $json = $metadata;
+                $metadata = json_decode($json, true);
             }
+            $root = ltrim($json);
+            if (!is_array($metadata) || $root === '' || $root[0] !== '{') {
+                return [];
+            }
+            return $metadata;
         }
         if (is_object($metadata)) {
             return get_object_vars($metadata);
@@ -23,12 +30,26 @@ final class HistoryGroupKeyService
         $metadata = self::metadataArray($metadata);
         foreach (['originalPrompt', 'originalName', 'nlPrompt'] as $key) {
             $value = $metadata[$key] ?? null;
-            $question = is_scalar($value) ? trim((string) $value) : '';
-            if ($question !== '') {
-                return $question;
+            if (is_string($value) && preg_match('/\S/u', $value) === 1) {
+                return trim($value);
             }
         }
         return '';
+    }
+
+    public static function buildForStoredRow($metadata, ?string $dataSource): ?string
+    {
+        $metadata = self::metadataArray($metadata);
+        $context = $metadata['resolvedContext'] ?? [];
+        if (is_object($context)) {
+            $context = get_object_vars($context);
+        }
+        $campus = is_array($context) ? ($context['campus'] ?? null) : null;
+        if (!is_string($campus) || preg_match('/\S/u', $campus) !== 1) {
+            $campus = null;
+        }
+
+        return self::buildForQuestion(self::questionFromMetadata($metadata), $dataSource, $campus);
     }
 
     /**

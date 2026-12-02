@@ -17,14 +17,15 @@ use yii\db\Connection;
 class HistoryGroupBackfillTestConnection extends Connection
 {
     public $statements = [];
-    public $failSql = null;
+    public $failUpdateId = null;
 
     public function createCommand($sql = null, $params = [])
     {
         if (is_string($sql)) {
             $this->statements[] = [$sql, $params];
-            if ($sql === $this->failSql) {
-                $this->failSql = null;
+            if ($sql === 'UPDATE query_jobs SET history_group_key = :key WHERE id = :id AND history_group_key IS NULL'
+                && ($params[':id'] ?? null) === $this->failUpdateId) {
+                $this->failUpdateId = null;
                 throw new PDOException('synthetic update failure');
             }
         }
@@ -35,10 +36,17 @@ class HistoryGroupBackfillTestConnection extends Connection
 class CapturingHistoryGroupController extends HistoryGroupController
 {
     public $output = '';
+    public $errorOutput = '';
 
     public function stdout($string)
     {
         $this->output .= $string;
+        return strlen($string);
+    }
+
+    public function stderr($string)
+    {
+        $this->errorOutput .= $string;
         return strlen($string);
     }
 }
@@ -110,8 +118,14 @@ Yii::$app->db->createCommand()->insert('query_jobs', [
     'id' => 'without-key', 'name' => 'Synthetic title', 'metadata' => '{"originalPrompt":"stored question"}',
     'data_source' => 'folio', 'source' => 'nl', 'result_rows' => 'unchanged',
 ])->execute();
+$changesBeforeMissingColumnAction = (int) Yii::$app->db->createCommand('SELECT total_changes()')->queryScalar();
 $controller->output = '';
 historyGroupBackfillAssertSame(yii\console\ExitCode::OK, $controller->actionBackfillQuestions(), 'A missing history_group_key column exits successfully.');
+historyGroupBackfillAssertSame(
+    $changesBeforeMissingColumnAction,
+    (int) Yii::$app->db->createCommand('SELECT total_changes()')->queryScalar(),
+    'A missing history_group_key column makes no database changes.'
+);
 historyGroupBackfillAssertSame('unchanged', Yii::$app->db->createCommand(
     'SELECT result_rows FROM query_jobs WHERE id = :id', [':id' => 'without-key']
 )->queryScalar(), 'A missing history_group_key column leaves existing rows untouched.');
@@ -122,7 +136,7 @@ $fixtures = [
     ['prompt', 'nl', 'A different saved title', json_encode(['originalPrompt' => 'Please show me the reference books?', 'resolvedContext' => ['campus' => 'Smith College']]), 'folio', null],
     ['original-name', 'nl', 'Another title', json_encode(['originalName' => 'Show counts by year']), null, null],
     ['nl-prompt', 'nl', 'Do not use this name', json_encode(['nlPrompt' => 'Find local acquisitions']), 'local', null],
-    ['blank-prompt', 'nl', 'Ignored title', json_encode(['originalPrompt' => '  ', 'nlPrompt' => 'Open invoices']), 'folio', null],
+    ['blank-prompt', 'nl', 'Ignored title', json_encode(['originalPrompt' => "\u{00A0}", 'nlPrompt' => 'Open invoices']), 'folio', null],
     ['double-encoded', 'nl', 'Double encoded title', json_encode(json_encode(['originalPrompt' => 'Count recent requests'])), 'folio', null],
     ['invalid-json', 'nl', 'Meaningful title must not be used', '{invalid', 'folio', null],
     ['no-metadata', 'nl', 'Meaningful title also ignored', null, 'folio', null],
@@ -140,19 +154,41 @@ historyGroupBackfillAssertSame('Array question', HistoryGroupKeyService::questio
 historyGroupBackfillAssertSame('Object question', HistoryGroupKeyService::questionFromMetadata(
     (object) ['nlPrompt' => 'Object question']
 ), 'The helper accepts decoded metadata objects.');
+historyGroupBackfillAssertSame('', HistoryGroupKeyService::questionFromMetadata([
+    'originalPrompt' => true, 'originalName' => 42, 'nlPrompt' => ['Open invoices'],
+]), 'Non-string prompt values are not candidates.');
+historyGroupBackfillAssertSame([], HistoryGroupKeyService::metadataArray('[1]'), 'A JSON array root is not metadata.');
+historyGroupBackfillAssertSame([], HistoryGroupKeyService::metadataArray('["x"]'), 'A JSON string-array root is not metadata.');
+historyGroupBackfillAssertSame(
+    HistoryGroupKeyService::buildForQuestion('Open invoices', 'folio', null),
+    HistoryGroupKeyService::buildForStoredRow(json_encode([
+        'originalPrompt' => 'Open invoices', 'resolvedContext' => ['campus' => 42],
+    ]), 'folio'),
+    'Non-string campus values are ignored.'
+);
 
 $job = new QueryJob();
-$job->metadata = json_encode(json_encode(['originalPrompt' => 'Stored double-encoded question']));
+$job->metadata = json_encode(json_encode([
+    'originalPrompt' => 'Stored double-encoded question',
+    'askAiProvenance' => ['generationId' => 'synthetic-generation'],
+]));
 $job->name = 'History title fallback';
 $promptMethod = new ReflectionMethod(FolioQueryController::class, 'getQueryJobOriginalPrompt');
+$metadataMethod = new ReflectionMethod(FolioQueryController::class, 'decodeQueryJobMetadata');
 if (PHP_VERSION_ID < 80100) {
     $promptMethod->setAccessible(true);
+    $metadataMethod->setAccessible(true);
 }
 $historyController = new FolioQueryController('folio-query', Yii::$app);
 historyGroupBackfillAssertSame(
     'Stored double-encoded question',
     $promptMethod->invoke($historyController, $job),
     'History prompt extraction uses the shared helper and decodes twice.'
+);
+historyGroupBackfillAssertSame(
+    ['generationId' => 'synthetic-generation'],
+    $metadataMethod->invoke($historyController, $job)['askAiProvenance'] ?? null,
+    'History provenance reads the same double-decoded metadata.'
 );
 $job->metadata = '{invalid';
 historyGroupBackfillAssertSame(
@@ -194,26 +230,6 @@ historyGroupBackfillAssertSame(str_repeat('a', 40), $db->createCommand(
     'SELECT history_group_key FROM query_jobs WHERE id = :id', [':id' => 'already-keyed']
 )->queryScalar(), 'Already-keyed rows remain unchanged.');
 
-$selectSql = null;
-foreach ($db->statements as $statement) {
-    if (stripos($statement[0], 'FROM `query_jobs`') !== false
-        || stripos($statement[0], 'FROM "query_jobs"') !== false
-        || stripos($statement[0], 'FROM query_jobs') !== false) {
-        if (preg_match('/^\s*SELECT\b/i', $statement[0])
-            && stripos($statement[0], 'metadata') !== false
-            && stripos($statement[0], 'data_source') !== false) {
-            $selectSql = $statement[0];
-            break;
-        }
-    }
-}
-historyGroupBackfillAssertSame(true, is_string($selectSql), 'The command selects query job batches.');
-foreach (['id', 'name', 'metadata', 'data_source'] as $column) {
-    historyGroupBackfillAssertSame(true, stripos($selectSql, $column) !== false, 'Batch selection includes ' . $column . '.');
-}
-historyGroupBackfillAssertSame(false, stripos($selectSql, 'result_rows') !== false, 'Batch selection excludes the large result_rows column.');
-historyGroupBackfillAssertSame(false, preg_match('/SELECT\s+\*/i', $selectSql) === 1, 'Batch selection does not use SELECT *.');
-
 $controller->output = '';
 historyGroupBackfillAssertSame(yii\console\ExitCode::OK, $controller->actionBackfillQuestions(), 'Rerunning the backfill succeeds.');
 historyGroupBackfillAssertSame("Backfilled 0 Ask AI history rows (3 skipped).\n", $controller->output, 'The backfill is idempotent.');
@@ -224,26 +240,45 @@ for ($index = 1; $index <= 500; $index++) {
     historyGroupBackfillInsert('skip-' . str_pad((string) $index, 4, '0', STR_PAD_LEFT), 'nl', 'Synthetic title', '{}', 'folio');
 }
 historyGroupBackfillInsert('zzz-eligible', 'nl', 'Different name', '{"originalPrompt":"Batch boundary question"}', 'local');
+$db->statements = [];
 $controller->output = '';
 historyGroupBackfillAssertSame(yii\console\ExitCode::OK, $controller->actionBackfillQuestions(), 'The 501-row backfill succeeds.');
 historyGroupBackfillAssertSame("Backfilled 1 Ask AI history rows (500 skipped).\n", $controller->output, 'The cursor advances beyond a wholly skipped 500-row batch.');
+$batchReads = [];
+foreach ($db->statements as $statement) {
+    if (preg_match('/^SELECT .* FROM `query_jobs`/i', $statement[0])) {
+        $batchReads[] = $statement;
+    }
+}
+historyGroupBackfillAssertSame(true, count($batchReads) >= 2, 'The 501-row run performs a second batch read.');
+$projection = 'SELECT `id`, `name`, `metadata`, `data_source` FROM `query_jobs`';
+foreach ($batchReads as $batchRead) {
+    historyGroupBackfillAssertSame($projection, substr($batchRead[0], 0, strlen($projection)), 'A batch reads exactly the four selected columns.');
+    historyGroupBackfillAssertSame(true, strpos($batchRead[0], 'LIMIT 500') !== false, 'Each batch read is limited to 500 rows.');
+    historyGroupBackfillAssertSame(false, preg_match('/SELECT\s+\*/i', $batchRead[0]) === 1, 'A batch does not read SELECT *.');
+}
+historyGroupBackfillAssertSame('skip-0500', $batchReads[1][1][':qp1'] ?? null, 'The second batch is bound to the last ID read by the first batch.');
+historyGroupBackfillAssertSame(true, strpos($batchReads[1][0], '`id` > :qp1') !== false, 'The second batch uses the ID keyset cursor.');
 historyGroupBackfillAssertSame(
     HistoryGroupKeyService::buildForQuestion('Batch boundary question', 'local', null),
     $db->createCommand('SELECT history_group_key FROM query_jobs WHERE id = :id', [':id' => 'zzz-eligible'])->queryScalar(),
     'The eligible row after 500 skipped rows receives its group key.'
 );
 
-historyGroupBackfillInsert('db-error', 'nl', 'Synthetic title', '{"originalPrompt":"Rollback this batch"}', 'folio');
-$db->failSql = 'UPDATE query_jobs SET history_group_key = :key WHERE id = :id AND history_group_key IS NULL';
-$databaseErrorThrown = false;
-try {
-    $controller->actionBackfillQuestions();
-} catch (Throwable $error) {
-    $databaseErrorThrown = true;
-}
-historyGroupBackfillAssertSame(true, $databaseErrorThrown, 'A database error is propagated so the console command fails.');
+$db->createCommand('DROP TABLE query_jobs')->execute();
+historyGroupBackfillTable(true);
+historyGroupBackfillInsert('first-update', 'nl', 'First title', '{"originalPrompt":"First eligible question"}', 'folio');
+historyGroupBackfillInsert('second-update', 'nl', 'Second title', '{"originalPrompt":"Second eligible question"}', 'folio');
+$db->failUpdateId = 'second-update';
+$controller->errorOutput = '';
+historyGroupBackfillAssertSame(
+    yii\console\ExitCode::UNSPECIFIED_ERROR,
+    $controller->actionBackfillQuestions(),
+    'A database error returns a non-zero console exit code.'
+);
+historyGroupBackfillAssertSame(true, strpos($controller->errorOutput, 'synthetic update failure') !== false, 'A database error is reported on stderr.');
 historyGroupBackfillAssertSame(null, $db->createCommand(
-    'SELECT history_group_key FROM query_jobs WHERE id = :id', [':id' => 'db-error']
-)->queryScalar(), 'A failed batch rolls back its updates.');
+    'SELECT history_group_key FROM query_jobs WHERE id = :id', [':id' => 'first-update']
+)->queryScalar(), 'The first update in a failed batch rolls back.');
 
 fwrite(STDOUT, "History group backfill test passed\n");

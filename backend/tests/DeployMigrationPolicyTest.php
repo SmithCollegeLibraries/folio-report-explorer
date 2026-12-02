@@ -39,7 +39,12 @@ if ($migrationPosition === false || $backfillPosition === false || $referencePos
 $backfillEnd = strpos($deploy, "\nfi", $backfillPosition);
 $backfillStep = $backfillEnd === false ? '' : substr($deploy, $backfillPosition, $backfillEnd - $backfillPosition);
 assertDeployPolicyContains('else', $backfillStep, 'History group backfill should be non-fatal.');
-assertDeployPolicyContains('WARNING:', $backfillStep, 'A failed history group backfill should print a warning.');
+assertDeployPolicyContains('Ask AI history backfill finished.', $backfillStep, 'Successful backfill should print its completion message.');
+assertDeployPolicyContains(
+    'WARNING: Ask AI history backfill did not finish; it is safe to rerun (php backend/yii history-group/backfill-questions).',
+    $backfillStep,
+    'A failed history group backfill should print its rerun warning.'
+);
 assertDeployPolicyNotContains('for migration in mysql/migrations/*.sql', $deploy, 'Deploy should not apply migrations with an untracked shell loop.');
 assertDeployPolicyNotContains('$MYSQL_CMD < "$migration" 2>/dev/null || true', $deploy, 'Deploy should not mask migration failures.');
 

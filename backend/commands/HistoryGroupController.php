@@ -14,49 +14,39 @@ class HistoryGroupController extends Controller
 
     public function actionBackfillQuestions()
     {
-        $db = Yii::$app->db;
-        $schema = $db->getTableSchema('query_jobs', true);
-        if ($schema === null || $schema->getColumn('history_group_key') === null) {
-            $this->stdout("query_jobs.history_group_key is unavailable; no rows backfilled.\n");
-            return ExitCode::OK;
-        }
-
-        $lastId = null;
-        $updated = 0;
-        $skipped = 0;
-
-        while (true) {
-            $query = (new Query())
-                ->select(['id', 'name', 'metadata', 'data_source'])
-                ->from('query_jobs')
-                ->where(['source' => 'nl', 'history_group_key' => null])
-                ->orderBy(['id' => SORT_ASC])
-                ->limit(self::BATCH_SIZE);
-            if ($lastId !== null) {
-                $query->andWhere(['>', 'id', $lastId]);
+        $transaction = null;
+        try {
+            $db = Yii::$app->db;
+            $schema = $db->getTableSchema('query_jobs', true);
+            if ($schema === null || $schema->getColumn('history_group_key') === null) {
+                $this->stdout("query_jobs.history_group_key is unavailable; no rows backfilled.\n");
+                return ExitCode::OK;
             }
 
-            $rows = $query->all($db);
-            if ($rows === []) {
-                break;
-            }
-            $lastId = $rows[count($rows) - 1]['id'];
+            $lastId = null;
+            $updated = 0;
+            $skipped = 0;
 
-            $transaction = $db->beginTransaction();
-            try {
+            while (true) {
+                $query = (new Query())
+                    ->select(['id', 'name', 'metadata', 'data_source'])
+                    ->from('query_jobs')
+                    ->where(['source' => 'nl', 'history_group_key' => null])
+                    ->orderBy(['id' => SORT_ASC])
+                    ->limit(self::BATCH_SIZE);
+                if ($lastId !== null) {
+                    $query->andWhere(['>', 'id', $lastId]);
+                }
+
+                $rows = $query->all($db);
+                if ($rows === []) {
+                    break;
+                }
+                $lastId = $rows[count($rows) - 1]['id'];
+
+                $transaction = $db->beginTransaction();
                 foreach ($rows as $row) {
-                    $metadata = HistoryGroupKeyService::metadataArray($row['metadata'] ?? null);
-                    $question = HistoryGroupKeyService::questionFromMetadata($metadata);
-                    $context = $metadata['resolvedContext'] ?? [];
-                    if (is_object($context)) {
-                        $context = get_object_vars($context);
-                    }
-                    $campusValue = is_array($context) ? ($context['campus'] ?? null) : null;
-                    $campus = is_scalar($campusValue) ? (string) $campusValue : null;
-                    $key = $question === ''
-                        ? null
-                        : HistoryGroupKeyService::buildForQuestion($question, $row['data_source'] ?? null, $campus);
-
+                    $key = HistoryGroupKeyService::buildForStoredRow($row['metadata'] ?? null, $row['data_source'] ?? null);
                     if ($key === null) {
                         $skipped++;
                         continue;
@@ -68,13 +58,17 @@ class HistoryGroupController extends Controller
                     )->execute();
                 }
                 $transaction->commit();
-            } catch (\Throwable $error) {
-                $transaction->rollBack();
-                throw $error;
+                $transaction = null;
             }
-        }
 
-        $this->stdout("Backfilled {$updated} Ask AI history rows ({$skipped} skipped).\n");
-        return ExitCode::OK;
+            $this->stdout("Backfilled {$updated} Ask AI history rows ({$skipped} skipped).\n");
+            return ExitCode::OK;
+        } catch (\Throwable $error) {
+            if ($transaction !== null && $transaction->getIsActive()) {
+                $transaction->rollBack();
+            }
+            $this->stderr($error->getMessage() . "\n");
+            return ExitCode::UNSPECIFIED_ERROR;
+        }
     }
 }

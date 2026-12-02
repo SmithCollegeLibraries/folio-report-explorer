@@ -1923,13 +1923,8 @@ class FolioQueryController extends Controller
      */
     private function getQueryJobOriginalPrompt(QueryJob $job)
     {
-        $metadata = method_exists($job, 'hasAttribute') && !$job->hasAttribute('metadata')
-            ? null
-            : $job->metadata;
-        $question = \app\services\HistoryGroupKeyService::questionFromMetadata($metadata);
-        if ($question !== '') {
-            return $question;
-        }
+        $question = \app\services\HistoryGroupKeyService::questionFromMetadata($this->decodeQueryJobMetadata($job));
+        if ($question !== '') return $question;
         return trim((string)($job->name ?? ''));
     }
 
@@ -1942,13 +1937,7 @@ class FolioQueryController extends Controller
         if (method_exists($job, 'hasAttribute') && !$job->hasAttribute('metadata')) {
             return [];
         }
-
-        if (empty($job->metadata)) {
-            return [];
-        }
-
-        $decoded = json_decode((string)$job->metadata, true);
-        return is_array($decoded) ? $decoded : [];
+        return \app\services\HistoryGroupKeyService::metadataArray($job->metadata);
     }
 
     /**
