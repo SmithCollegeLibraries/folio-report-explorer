@@ -117,6 +117,7 @@ namespace {
         exit(1);
     }
 
+    require_once __DIR__ . '/../services/HistoryGroupKeyService.php';
     require_once $controllerPath;
 
     Yii::$app = (object) [
