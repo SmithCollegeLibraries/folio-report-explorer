@@ -314,8 +314,24 @@ $prepareExportSql = new ReflectionMethod($worker, 'prepareExportSql');
 $prepareExportSql->setAccessible(true);
 exportContractAssertSame($rowsSql, $prepareExportSql->invoke($worker, $worklist, 99), 'Governed export SQL must preserve its reviewed ORDER BY and sentinel limit.');
 $ordinaryJob = new QueryJob();
-$ordinaryJob->sql_text = 'SELECT value FROM sample ORDER BY value LIMIT 7';
 $ordinaryJob->metadata = null;
-exportContractAssertSame('SELECT value FROM sample LIMIT 99', $prepareExportSql->invoke($worker, $ordinaryJob, 99), 'Ordinary export SQL must retain its legacy order stripping and generic limit replacement.');
+$ordinaryExportCases = [
+    [
+        "SELECT id, copies FROM items ORDER BY copies DESC LIMIT 20; \n\t",
+        'SELECT id, copies FROM items ORDER BY copies DESC LIMIT 20',
+    ],
+    [
+        'SELECT id FROM items ORDER BY id DESC LIMIT 900000',
+        'SELECT id FROM items ORDER BY id DESC LIMIT 500000',
+    ],
+    [
+        'SELECT id FROM items WHERE id IN (SELECT item_id FROM loans ORDER BY borrowed_at DESC LIMIT 5) ORDER BY id DESC;',
+        "SELECT id FROM items WHERE id IN (SELECT item_id FROM loans ORDER BY borrowed_at DESC LIMIT 5)\nLIMIT 500000",
+    ],
+];
+foreach ($ordinaryExportCases as $index => $case) {
+    $ordinaryJob->sql_text = $case[0];
+    exportContractAssertSame($case[1], $prepareExportSql->invoke($worker, $ordinaryJob, 500000), 'Ordinary export SQL case ' . ($index + 1));
+}
 
 fwrite(STDOUT, "Export worker report contract test passed\n");
