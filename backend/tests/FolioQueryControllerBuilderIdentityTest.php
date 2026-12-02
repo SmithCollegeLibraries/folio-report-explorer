@@ -61,6 +61,16 @@ namespace app\services {
 
     class BuilderSchemaService
     {
+        public static function catalog(): array
+        {
+            return ['relationships_by_id' => []];
+        }
+
+        public static function physicalNameFor(string $table): ?string
+        {
+            return $table;
+        }
+
         public static function getTables(?array $filter = null): array
         {
             return ['source' => 'ldlite', 'tables' => []];
@@ -85,6 +95,32 @@ namespace app\services {
         public static function findAllPaths(string $from, string $to, int $maxDepth): array
         {
             return [self::findShortestPath($from, $to)];
+        }
+    }
+
+    class BuilderPathSearchService
+    {
+        public static $lastSources = [];
+
+        public static function prepare(array $catalog): array
+        {
+            return ['adjacency' => [
+                'inventory.item__t' => [],
+                'inventory.holdings_record__t' => [],
+                'inventory.location__t' => [],
+            ]];
+        }
+
+        public static function findShortestPath(array $search, array $sources, array $targets): ?array
+        {
+            self::$lastSources = $sources;
+            return [
+                'hops' => 1,
+                'joins' => [[
+                    'relationship_id' => 'inventory.item__t:effective_location_id->inventory.location__t:id',
+                    'is_default' => true,
+                ]],
+            ];
         }
     }
 
@@ -174,13 +210,17 @@ namespace {
 
     Yii::$app->request = new FakeRequest([
         'identity' => 'ldlite',
-        'from' => 'inventory.item__t',
+        'from' => 'inventory.item__t,inventory.holdings_record__t',
         'to' => 'inventory.location__t',
     ]);
     $canonicalPath = $controller->actionPath();
     assertIdentityRoute(
-        $canonicalPath['path']['joins'][0]['is_default'] === true,
-        'Canonical path must return the default relationship.'
+        $canonicalPath['path']['joins'][0]['is_default'] === true
+            && \app\services\BuilderPathSearchService::$lastSources === [
+                'inventory.item__t',
+                'inventory.holdings_record__t',
+            ],
+        'Canonical path must search once from all selected tables and return the default relationship.'
     );
 
     fwrite(STDOUT, "FolioQueryController Builder identity test passed\n");

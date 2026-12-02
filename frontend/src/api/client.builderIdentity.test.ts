@@ -72,4 +72,25 @@ describe('Builder schema identity API requests', () => {
       },
     });
   });
+
+  it('sends a joined source set in one canonical path request', async () => {
+    const { findPath } = await import('./client');
+
+    await findPath(
+      ['inventory.item__t', 'inventory.holdings_record__t'],
+      'circulation.loan__t',
+      false,
+      6,
+      'ldlite',
+    );
+    expect(get).toHaveBeenCalledWith('/path', {
+      params: {
+        from: 'inventory.item__t,inventory.holdings_record__t',
+        to: 'circulation.loan__t',
+        all: 0,
+        maxDepth: 6,
+        identity: 'ldlite',
+      },
+    });
+  });
 });

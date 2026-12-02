@@ -233,16 +233,12 @@ export default function Builder() {
         if (joined.has(target)) continue;
 
         let bestPath: CanonicalJoinEdge[] | null = null;
-        for (const source of Array.from(joined)) {
-          try {
-            const response = await findPath(source, target, false, 6, schemaIdentity);
-            const candidate = response.path?.joins ?? [];
-            if (candidate.length > 0 && (!bestPath || candidate.length < bestPath.length)) {
-              bestPath = candidate;
-            }
-          } catch {
-            // A different already-connected source may still provide a complete path.
-          }
+        try {
+          const response = await findPath(Array.from(joined), target, false, 6, schemaIdentity);
+          const candidate = response.path?.joins ?? [];
+          if (candidate.length > 0) bestPath = candidate;
+        } catch {
+          // Treat a failed joined-tree search like a missing path.
         }
 
         if (!bestPath) {

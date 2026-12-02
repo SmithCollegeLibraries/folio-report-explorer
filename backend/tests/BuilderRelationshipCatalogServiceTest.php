@@ -187,6 +187,7 @@ $expectedRelationships = [
     'inventory.holdings_record__t.temporary_location_id->inventory.location__t.id',
     'inventory.item__t.item_damaged_status_id->inventory.item_damaged_status__t.id',
     'inventory.item__t.temporary_loan_type_id->inventory.loan_type__t.id',
+    'inventory.item__t.permanent_loan_type_id->inventory.loan_type__t.id',
     'inventory.item__t.item_level_call_number_type_id->inventory.call_number_type__t.id',
     'inventory.item__t.effective_call_number_components__type_id->inventory.call_number_type__t.id',
     'inventory.item__t.in_transit_destination_service_point_id->inventory.service_point__t.id',
@@ -217,8 +218,8 @@ $reviewedCatalog = BuilderRelationshipCatalogService::build(
     $committedOverlay
 );
 expectCatalog(
-    count($reviewedCatalog['relationships_by_id']) === 36,
-    'The overlay must contain the 30 reviewed links plus six existing/default alternatives.'
+    count($reviewedCatalog['relationships_by_id']) === 37,
+    'The overlay must contain the reviewed links and existing/default alternatives.'
 );
 foreach ($expectedRelationships as $relationshipId) {
     expectCatalog(
@@ -240,6 +241,8 @@ $expectedDefaults = [
         => 'inventory.item__t.effective_call_number_components__type_id->inventory.call_number_type__t.id',
     BuilderRelationshipCatalogService::pairId('inventory.item__t', 'inventory.service_point__t')
         => 'inventory.item__t.last_check_in__service_point_id->inventory.service_point__t.id',
+    BuilderRelationshipCatalogService::pairId('inventory.item__t', 'inventory.loan_type__t')
+        => 'inventory.item__t.permanent_loan_type_id->inventory.loan_type__t.id',
     BuilderRelationshipCatalogService::pairId('finance.transaction__t', 'finance.fund__t')
         => 'finance.transaction__t.to_fund_id->finance.fund__t.id',
 ];
@@ -249,6 +252,18 @@ foreach ($expectedDefaults as $pairId => $relationshipId) {
         'The curated default for ' . $pairId . ' must be ' . $relationshipId . '.'
     );
 }
+expectCatalog(
+    in_array('permanent_loan_type_id', array_column($syntheticColumns['inventory.item__t'], 'name'), true)
+        && in_array('id', array_column($syntheticColumns['inventory.loan_type__t'], 'name'), true),
+    'The permanent loan-type default must have both synthetic UUID columns present.'
+);
+expectCatalog(
+    $reviewedCatalog['relationships_by_id']['finance.transaction__t.from_fund_id->finance.fund__t.id']['label']
+        === 'From fund'
+        && $reviewedCatalog['relationships_by_id']['finance.transaction__t.to_fund_id->finance.fund__t.id']['label']
+        === 'To fund',
+    'Transaction fund relationship labels must distinguish from-fund and to-fund links.'
+);
 
 $columnsWithoutLoanItem = $syntheticColumns;
 $columnsWithoutLoanItem['circulation.loan__t'] = array_values(array_filter(
@@ -262,7 +277,7 @@ $missingReviewedCatalog = BuilderRelationshipCatalogService::build(
     $committedOverlay
 );
 expectCatalog(
-    count($missingReviewedCatalog['relationships_by_id']) === 35
+    count($missingReviewedCatalog['relationships_by_id']) === 36
         && !isset($missingReviewedCatalog['relationships_by_id']['circulation.loan__t.item_id->inventory.item__t.id']),
     'A missing reviewed column must skip only its own relationship.'
 );

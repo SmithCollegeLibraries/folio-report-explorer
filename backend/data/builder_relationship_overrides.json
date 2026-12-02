@@ -246,7 +246,7 @@
       "fromColumn": "from_fund_id",
       "toTable": "finance.fund__t",
       "toColumn": "id",
-      "label": "Transaction fund",
+      "label": "From fund",
       "default": false
     },
     {
@@ -286,7 +286,15 @@
       "fromColumn": "to_fund_id",
       "toTable": "finance.fund__t",
       "toColumn": "id",
-      "label": "Transaction fund",
+      "label": "To fund",
+      "default": true
+    },
+    {
+      "fromTable": "inventory.item__t",
+      "fromColumn": "permanent_loan_type_id",
+      "toTable": "inventory.loan_type__t",
+      "toColumn": "id",
+      "label": "Permanent loan type",
       "default": true
     }
   ]

@@ -3,6 +3,7 @@
 namespace app\services;
 
 require_once __DIR__ . '/BuilderSchemaService.php';
+require_once __DIR__ . '/BuilderPathSearchService.php';
 
 final class BuilderQueryDefinitionNormalizerService
 {
@@ -215,6 +216,7 @@ final class BuilderQueryDefinitionNormalizerService
                 continue;
             }
             $pairId = (string)($relationship['pair_id'] ?? self::pairId($fromTable, $toTable));
+            $relationship['pair_id'] = $pairId;
             $relationship['relationship_id'] = (string)($relationship['relationship_id'] ?? $relationshipId);
             $relationshipsByPair[$pairId][] = $relationship;
         }
@@ -246,6 +248,7 @@ final class BuilderQueryDefinitionNormalizerService
         foreach ($defaultsById as $relationshipId => $relationship) {
             $searchCatalog['defaults_by_pair'][$relationship['pair_id']] = $relationshipId;
         }
+        $search = BuilderPathSearchService::prepare($searchCatalog);
         $treeNodes = [(string)$canonicalTables[0] => true];
         $treeRelationships = [];
         foreach (array_slice($canonicalTables, 1) as $target) {
@@ -253,10 +256,10 @@ final class BuilderQueryDefinitionNormalizerService
             if (isset($treeNodes[$target])) {
                 continue;
             }
-            $path = BuilderSchemaService::findShortestPathInCatalog(
-                $searchCatalog,
-                $target,
-                array_keys($treeNodes)
+            $path = BuilderPathSearchService::findShortestPath(
+                $search,
+                array_keys($treeNodes),
+                [$target]
             );
             if ($path === null) {
                 throw new \InvalidArgumentException(
