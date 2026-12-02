@@ -49,8 +49,9 @@ final class HistoryGroupKeyService
     }
 
     /**
-     * Build a key for new Ask AI runs. Conversation context and saved-query campus are not stored,
-     * so identical follow-up text can group across conversations and saved refreshes use no campus.
+     * Build a key for new Ask AI runs. Grouping ignores conversation and follow-up context, although
+     * follow-up context is stored for some runs. Saved refreshes use an empty campus; expanded groups
+     * show no SQL or error inline for failed or cancelled members.
      */
     public static function buildForQuestion(string $question, ?string $dataSource, ?string $campus): ?string
     {

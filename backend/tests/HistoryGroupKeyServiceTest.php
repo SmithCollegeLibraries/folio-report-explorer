@@ -153,10 +153,10 @@ historyGroupKeyCase('empty and invalid questions produce no group key', function
 });
 
 historyGroupKeyCase('question keys include normalized source and campus with a stable digest', function () {
-    $defaultSource = HistoryGroupKeyService::buildForQuestion('books', null, null);
-    historyGroupKeyAssertSame($defaultSource, HistoryGroupKeyService::buildForQuestion('books', '', null), 'Empty source defaults to folio.');
-    historyGroupKeyAssertSame($defaultSource, HistoryGroupKeyService::buildForQuestion('books', 'FOLIO', null), 'FOLIO source folds to folio.');
-    historyGroupKeyAssertSame('54c128b22fb91318e36745ebe56d5539ec7d1f30', $defaultSource, 'The key hashes kind, question, source, and campus.');
+    $defaultSource = HistoryGroupKeyService::buildForQuestion('café/books', null, null);
+    historyGroupKeyAssertSame($defaultSource, HistoryGroupKeyService::buildForQuestion('café/books', '', null), 'Empty source defaults to folio.');
+    historyGroupKeyAssertSame($defaultSource, HistoryGroupKeyService::buildForQuestion('café/books', 'FOLIO', null), 'FOLIO source folds to folio.');
+    historyGroupKeyAssertSame('be587d0977cc35f078fbd22f737fb1dc3c5cd7b7', $defaultSource, 'The key hashes kind, question, source, and campus.');
 
     historyGroupKeyAssertSame(
         HistoryGroupKeyService::buildForQuestion('books', 'local', 'Smith College'),

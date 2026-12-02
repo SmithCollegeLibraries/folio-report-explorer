@@ -35,6 +35,7 @@ function renderHistoryTable(
   items: HistoryGroupListItem[],
   expandedGroupIds = new Set<string>(),
   membersByGroup: Record<string, HistoryGroupResponse> = {},
+  onToggleGroup = vi.fn(),
 ) {
   return render(
     <HistoryTable
@@ -71,7 +72,7 @@ function renderHistoryTable(
       onToggleSelect={vi.fn()}
       expandedGroupIds={expandedGroupIds}
       membersByGroup={membersByGroup}
-      onToggleGroup={vi.fn()}
+      onToggleGroup={onToggleGroup}
     />,
   );
 }
@@ -129,16 +130,16 @@ describe('HistoryTable grouped rendering', () => {
     expect(memberCell).toHaveAttribute('colspan', String(visibleColumnCount));
   });
 
-  it('renders and expands grouped Ask AI runs', () => {
+  it('toggles grouped Ask AI runs', async () => {
+    const user = userEvent.setup();
     const representative = group({ source: 'nl', runCount: 3, name: 'Reference books' });
-    const olderAsk: HistoryItem = { ...representative, jobId: 'older-ask', name: 'Older Ask run' };
-    const oldestAsk: HistoryItem = { ...representative, jobId: 'oldest-ask', name: 'Oldest Ask run' };
-    const page: HistoryGroupResponse = { items: [representative, olderAsk, oldestAsk], total: 3, offset: 0, limit: 20 };
-    renderHistoryTable([representative], new Set(['stable-group']), { 'stable-group': page });
+    const onToggleGroup = vi.fn();
+    renderHistoryTable([representative], new Set(), {}, onToggleGroup);
 
-    expect(screen.getByRole('button', { name: 'Run 3 times' })).toHaveAttribute('aria-expanded', 'true');
-    expect(screen.getByText('Older Ask run')).toBeInTheDocument();
-    expect(screen.getByText('Oldest Ask run')).toBeInTheDocument();
+    const toggle = screen.getByRole('button', { name: 'Run 3 times' });
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await user.click(toggle);
+    expect(onToggleGroup).toHaveBeenCalledWith(representative);
   });
 
   it('disables report saves in list rows and expanded members with their eligibility reason', () => {

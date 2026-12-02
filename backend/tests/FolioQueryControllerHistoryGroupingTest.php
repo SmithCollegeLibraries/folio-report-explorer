@@ -370,6 +370,23 @@ historyControllerCase('saved Ask refresh uses its stored question and leaves mis
     historyControllerAssertSame(null, $unkeyed['metadata'], 'A saved Ask without a prompt stores no metadata.');
 });
 
+historyControllerCase('long local Ask prompt uses original metadata and the submitted data source', function () use ($controller, $db, $runtimeRoot) {
+    Yii::setAlias('@app/data', $runtimeRoot);
+    Yii::$app->set('folioDb', new HistoryControllerPreflightDb());
+    $prompt = 'please ' . str_repeat('catalog ', 30) . 'distinctive';
+    if (strpos($prompt, 'distinctive') <= 240) {
+        throw new RuntimeException('The distinguishing word must follow character 240.');
+    }
+    $job = historyControllerSubmit($controller, $db, [
+        'sql' => 'SELECT 1', 'source' => 'nl', 'dataSource' => 'local', 'name' => $prompt,
+    ]);
+    historyControllerAssertSame(
+        HistoryGroupKeyService::buildForQuestion($prompt, 'local', null),
+        $job['history_group_key'],
+        'The group key uses the full original prompt and local source.'
+    );
+});
+
 historyControllerCase('history list collapses runs and returns group counts without changing item fields', function () use ($controller, $db) {
     $db->createCommand('DELETE FROM query_jobs')->execute();
     historyControllerJob($db, 'group-new', 7, str_repeat('a', 40), 'completed', '2026-07-19 10:02:00', '2026-07-19 10:03:00');
@@ -489,7 +506,36 @@ historyControllerCase('renaming a job leaves its history group key unchanged', f
 });
 
 historyControllerCase('Ask submission still queues when history_group_key is absent', function () use ($controller, $db) {
-    $db->createCommand('ALTER TABLE query_jobs DROP COLUMN history_group_key')->execute();
+    $db->createCommand('DROP TABLE query_jobs')->execute();
+    $db->createCommand(<<<'SQL'
+CREATE TABLE query_jobs (
+    id TEXT PRIMARY KEY,
+    sql_text TEXT NOT NULL,
+    sql_hash TEXT NULL,
+    params TEXT NULL,
+    source TEXT DEFAULT 'manual',
+    data_source TEXT DEFAULT 'folio',
+    name TEXT NULL,
+    user_id INTEGER NULL,
+    status TEXT DEFAULT 'pending',
+    result_columns TEXT NULL,
+    result_rows TEXT NULL,
+    row_count INTEGER DEFAULT 0,
+    execution_time_ms INTEGER DEFAULT 0,
+    error_message TEXT NULL,
+    progress_message TEXT NULL,
+    pg_backend_pid INTEGER NULL,
+    output_mode TEXT DEFAULT 'table',
+    export_file_path TEXT NULL,
+    estimated_rows INTEGER NULL,
+    estimated_cost REAL NULL,
+    metadata TEXT NULL,
+    created_at TEXT NULL,
+    started_at TEXT NULL,
+    completed_at TEXT NULL
+)
+SQL
+    )->execute();
     $db->schema->getTableSchema(QueryJob::tableName(), true);
     $job = historyControllerSubmit($controller, $db, [
         'sql' => 'SELECT 1', 'source' => 'nl', 'dataSource' => 'local', 'name' => 'Synthetic Ask without key column',
