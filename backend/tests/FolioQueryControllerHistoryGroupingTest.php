@@ -9,9 +9,41 @@ require __DIR__ . '/../vendor/yiisoft/yii2/Yii.php';
 require_once __DIR__ . '/../services/HistoryGroupKeyService.php';
 
 use app\controllers\FolioQueryController;
+use app\models\QueryJob;
 use app\models\User;
 use app\services\HistoryGroupKeyService;
 use yii\web\Application;
+
+class HistoryControllerPreflightDb
+{
+    public function quoteValue($value)
+    {
+        return "'" . str_replace("'", "''", (string) $value) . "'";
+    }
+
+    public function createCommand($sql, $params = [])
+    {
+        return new HistoryControllerPreflightCommand();
+    }
+}
+
+class HistoryControllerPreflightCommand
+{
+    public function execute()
+    {
+        return 1;
+    }
+
+    public function queryOne()
+    {
+        return false;
+    }
+
+    public function queryAll()
+    {
+        return [];
+    }
+}
 
 $runtimeRoot = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'history-grouping-controller-' . bin2hex(random_bytes(8));
 mkdir($runtimeRoot, 0700, true);
@@ -44,7 +76,7 @@ new Application([
         'folioDb' => ['class' => yii\db\Connection::class, 'dsn' => 'sqlite::memory:'],
         'localReportDb' => ['class' => yii\db\Connection::class, 'dsn' => 'sqlite::memory:'],
     ],
-    'params' => ['maxQueryRows' => 100, 'queryTimeoutMs' => 1000],
+    'params' => ['maxQueryRows' => 100, 'queryTimeoutMs' => 1000, 'derivedPath' => $runtimeRoot . '/derived.json'],
 ]);
 Yii::$app->errorHandler->unregister();
 
@@ -107,6 +139,7 @@ CREATE TABLE saved_queries (
     query_definition TEXT NULL,
     generated_sql TEXT NULL,
     source TEXT NULL,
+    nl_prompt TEXT NULL,
     last_job_id TEXT NULL,
     is_pinned INTEGER DEFAULT 0,
     is_global INTEGER DEFAULT 0,
@@ -188,6 +221,12 @@ $db->createCommand()->insert('saved_queries', [
     'source' => 'report',
     'last_job_id' => null,
 ])->execute();
+$db->createCommand()->batchInsert('saved_queries', [
+    'id', 'user_id', 'name', 'query_definition', 'generated_sql', 'source', 'nl_prompt', 'last_job_id',
+], [
+    [6, 7, 'Synthetic title differs from question', '{}', 'SELECT 1', 'nl', 'Show counts by year', null],
+    [7, 7, 'Synthetic saved Ask without prompt', '{}', 'SELECT 1', 'nl', null, null],
+])->execute();
 
 $controller = new FolioQueryController('folio-query', Yii::$app);
 $failures = [];
@@ -232,7 +271,18 @@ function historyControllerJob($db, $id, $owner, $key, $status, $created = '2026-
     ])->execute();
 }
 
-historyControllerCase('report run stores a group key from its bound parameters and the final forced-file mode', function () use ($controller, $db) {
+function historyControllerSubmit($controller, $db, array $body)
+{
+    Yii::$app->request->setBodyParams($body);
+    Yii::$app->response->statusCode = 200;
+    $result = $controller->actionQuerySubmit();
+    if (Yii::$app->response->statusCode !== 202 || empty($result['jobId'])) {
+        throw new RuntimeException('The synthetic query did not queue: ' . json_encode($result));
+    }
+    return $db->createCommand('SELECT * FROM query_jobs WHERE id = :id', [':id' => $result['jobId']])->queryOne();
+}
+
+historyControllerCase('report fixture stores a group key from its bound parameters and final forced-file mode', function () use ($controller, $db) {
     Yii::$app->request->setBodyParams([
         'params' => [],
         'outputMode' => 'table',
@@ -244,7 +294,7 @@ historyControllerCase('report run stores a group key from its bound parameters a
 
     historyControllerAssertSame(202, Yii::$app->response->statusCode, 'The synthetic report should queue.');
     historyControllerAssertSame('file', $job['output_mode'], 'Identifier exports force the final mode to file.');
-    historyControllerAssertSame('report', $job['source'], 'Only report runs receive the group key.');
+    historyControllerAssertSame('report', $job['source'], 'The report fixture receives its group key.');
     if (!preg_match('/^[a-f0-9]{40}$/', (string)($job['history_group_key'] ?? ''))) {
         throw new RuntimeException('actionReportRun must persist a 40-character SHA-1 key for a new report run.');
     }
@@ -253,13 +303,71 @@ historyControllerCase('report run stores a group key from its bound parameters a
     historyControllerAssertSame($expectedKey, $job['history_group_key'], 'The key must use stored bound params and final file output mode.');
 });
 
-historyControllerCase('dashboard refresh keeps history_group_key NULL', function () use ($controller, $db) {
+historyControllerCase('dashboard refresh leaves the legacy report fixture ungrouped', function () use ($controller, $db) {
     Yii::$app->response->statusCode = 200;
     $result = $controller->actionDashboardRefresh(5);
     $job = $db->createCommand('SELECT * FROM query_jobs WHERE id = :id', [':id' => $result['jobId']])->queryOne();
 
     historyControllerAssertSame(202, Yii::$app->response->statusCode, 'The synthetic dashboard refresh should queue.');
-    historyControllerAssertSame(null, $job['history_group_key'], 'Dashboard refresh jobs must remain ungrouped.');
+    historyControllerAssertSame(null, $job['history_group_key'], 'The legacy report refresh stays ungrouped.');
+});
+
+historyControllerCase('Ask submissions group by normalized question and campus across output modes', function () use ($controller, $db, $runtimeRoot) {
+    Yii::setAlias('@app/data', $runtimeRoot);
+    Yii::$app->set('folioDb', new HistoryControllerPreflightDb());
+    $first = historyControllerSubmit($controller, $db, [
+        'sql' => 'SELECT 1', 'source' => 'nl', 'dataSource' => 'folio',
+        'name' => 'Please show me the reference books?', 'resolvedContext' => ['campus' => 'Smith College'],
+    ]);
+    $second = historyControllerSubmit($controller, $db, [
+        'sql' => 'SELECT 1', 'source' => 'nl', 'dataSource' => 'folio', 'outputMode' => 'file',
+        'name' => 'Can you tell me the Reference  books!', 'resolvedContext' => ['campus' => 'Smith College'],
+    ]);
+    $differentCampus = historyControllerSubmit($controller, $db, [
+        'sql' => 'SELECT 1', 'source' => 'nl', 'dataSource' => 'folio',
+        'name' => 'Please show me the reference books?', 'resolvedContext' => ['campus' => 'Mount Holyoke'],
+    ]);
+    historyControllerAssertSame('pending', $first['status'], 'The table submission queues normally.');
+    historyControllerAssertSame('pending_export', $second['status'], 'The file submission queues normally.');
+    historyControllerAssertSame($first['history_group_key'], $second['history_group_key'], 'Output mode does not split Ask groups.');
+    historyControllerAssertSame(
+        HistoryGroupKeyService::buildForQuestion('Please show me the reference books?', 'folio', 'Smith College'),
+        $first['history_group_key'],
+        'The Ask key uses the stored prompt, source, and resolved campus.'
+    );
+    if ($first['history_group_key'] === $differentCampus['history_group_key']) {
+        throw new RuntimeException('A different campus must split Ask groups.');
+    }
+
+    $builder = historyControllerSubmit($controller, $db, [
+        'sql' => 'SELECT 1', 'source' => 'builder', 'dataSource' => 'local', 'name' => 'Synthetic builder query',
+    ]);
+    $namelessAsk = historyControllerSubmit($controller, $db, [
+        'sql' => 'SELECT 1', 'source' => 'nl', 'dataSource' => 'local',
+    ]);
+    historyControllerAssertSame(null, $builder['history_group_key'], 'Builder jobs remain ungrouped.');
+    historyControllerAssertSame(null, $namelessAsk['history_group_key'], 'Nameless Ask jobs queue without a key.');
+});
+
+historyControllerCase('saved Ask refresh uses its stored question and leaves missing prompts ungrouped', function () use ($controller, $db) {
+    Yii::$app->set('folioDb', new HistoryControllerPreflightDb());
+    $ask = historyControllerSubmit($controller, $db, [
+        'sql' => 'SELECT 1', 'source' => 'nl', 'dataSource' => 'folio', 'name' => 'Show counts by year',
+    ]);
+    Yii::$app->response->statusCode = 200;
+    $result = $controller->actionDashboardRefresh(6);
+    $saved = $db->createCommand('SELECT * FROM query_jobs WHERE id = :id', [':id' => $result['jobId']])->queryOne();
+    $metadata = json_decode($saved['metadata'], true);
+    historyControllerAssertSame(202, Yii::$app->response->statusCode, 'The saved Ask refresh queues.');
+    historyControllerAssertSame($ask['history_group_key'], $saved['history_group_key'], 'Saved title does not replace its stored question.');
+    historyControllerAssertSame(['originalPrompt' => 'Show counts by year'], $metadata, 'Saved Ask metadata retains the original prompt.');
+
+    Yii::$app->response->statusCode = 200;
+    $withoutPrompt = $controller->actionDashboardRefresh(7);
+    $unkeyed = $db->createCommand('SELECT * FROM query_jobs WHERE id = :id', [':id' => $withoutPrompt['jobId']])->queryOne();
+    historyControllerAssertSame(202, Yii::$app->response->statusCode, 'A saved Ask without a prompt still queues.');
+    historyControllerAssertSame(null, $unkeyed['history_group_key'], 'A saved Ask without a prompt remains ungrouped.');
+    historyControllerAssertSame(null, $unkeyed['metadata'], 'A saved Ask without a prompt stores no metadata.');
 });
 
 historyControllerCase('history list collapses runs and returns group counts without changing item fields', function () use ($controller, $db) {
@@ -378,6 +486,15 @@ historyControllerCase('renaming a job leaves its history group key unchanged', f
     $key = $db->createCommand('SELECT history_group_key FROM query_jobs WHERE id = :id', [':id' => 'rename-job'])->queryScalar();
     historyControllerAssertSame('Renamed synthetic report', $result['name'] ?? null, 'The job can still be renamed.');
     historyControllerAssertSame(str_repeat('d', 40), $key, 'A per-job rename does not rekey a report group.');
+});
+
+historyControllerCase('Ask submission still queues when history_group_key is absent', function () use ($controller, $db) {
+    $db->createCommand('ALTER TABLE query_jobs DROP COLUMN history_group_key')->execute();
+    $db->schema->getTableSchema(QueryJob::tableName(), true);
+    $job = historyControllerSubmit($controller, $db, [
+        'sql' => 'SELECT 1', 'source' => 'nl', 'dataSource' => 'local', 'name' => 'Synthetic Ask without key column',
+    ]);
+    historyControllerAssertSame('nl', $job['source'], 'The Ask job queues when the optional group-key column is absent.');
 });
 
 putenv('LOCAL_REPORT_DB_USER=');

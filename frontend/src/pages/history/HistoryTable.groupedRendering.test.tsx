@@ -129,6 +129,18 @@ describe('HistoryTable grouped rendering', () => {
     expect(memberCell).toHaveAttribute('colspan', String(visibleColumnCount));
   });
 
+  it('renders and expands grouped Ask AI runs', () => {
+    const representative = group({ source: 'nl', runCount: 3, name: 'Reference books' });
+    const olderAsk: HistoryItem = { ...representative, jobId: 'older-ask', name: 'Older Ask run' };
+    const oldestAsk: HistoryItem = { ...representative, jobId: 'oldest-ask', name: 'Oldest Ask run' };
+    const page: HistoryGroupResponse = { items: [representative, olderAsk, oldestAsk], total: 3, offset: 0, limit: 20 };
+    renderHistoryTable([representative], new Set(['stable-group']), { 'stable-group': page });
+
+    expect(screen.getByRole('button', { name: 'Run 3 times' })).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByText('Older Ask run')).toBeInTheDocument();
+    expect(screen.getByText('Oldest Ask run')).toBeInTheDocument();
+  });
+
   it('disables report saves in list rows and expanded members with their eligibility reason', () => {
     const olderReason = "Run this report again to save it - older runs didn't keep their settings.";
     const missingReason = "This run's saved settings can't be read - run the report again to save it.";

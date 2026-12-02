@@ -153,6 +153,32 @@ historyGroupingCase('list groups only equal owner and key, keeping different set
     historyGroupingAssertSame(1, $byId['null-key-b']['runCount'], 'Separate NULL-key jobs must not collapse.');
 });
 
+historyGroupingCase('Ask jobs group by owner and key, expand, and filter matching members before counting', function () use ($db, $service) {
+    historyGroupingReset($db);
+    $key = str_repeat('a', 40);
+    historyGroupingJob($db, 'nl-new', 7, $key, 'completed', '2026-07-19 10:02:00', null, 'reference books', 'SELECT 1', 'nl');
+    historyGroupingJob($db, 'nl-old', 7, $key, 'completed', '2026-07-19 10:00:00', null, 'other Ask question', 'SELECT 1', 'nl');
+    historyGroupingJob($db, 'nl-other-owner', 8, $key, 'completed', '2026-07-19 10:01:00', null, 'different owner question', 'SELECT 1', 'nl');
+    $options = ['status' => 'all', 'mineOnly' => false, 'userId' => 7, 'limit' => 50, 'offset' => 0, 'source' => 'nl'];
+
+    $list = $service->list($options);
+    $byId = [];
+    foreach ($list['items'] as $item) {
+        $byId[$item['jobId']] = $item;
+    }
+    historyGroupingAssertSame(2, $list['total'], 'Two owners produce a group and a separate row.');
+    historyGroupingAssertSame(2, $byId['nl-new']['runCount'], 'The same user and key group both Ask jobs.');
+    historyGroupingAssertSame(1, $byId['nl-other-owner']['runCount'], 'An identical key for another user remains separate.');
+
+    $expanded = $service->expand('nl-new', $options);
+    historyGroupingAssertSame(2, $expanded['total'], 'The Ask group expands to both same-owner members.');
+    historyGroupingAssertSame(['nl-new', 'nl-old'], array_column($expanded['items'], 'jobId'), 'Expansion returns the Ask jobs.');
+
+    $filtered = $service->list(array_merge($options, ['q' => 'reference']));
+    historyGroupingAssertSame(1, $filtered['total'], 'Search leaves the one matching Ask run visible.');
+    historyGroupingAssertSame(1, $filtered['items'][0]['runCount'], 'Filtered Ask members determine runCount.');
+});
+
 historyGroupingCase('representative is newest by created_at and then greatest id', function () use ($db, $service) {
     historyGroupingReset($db);
     historyGroupingJob($db, 'job-a', 7, 'same-key', 'completed', '2026-07-19 10:00:00', '2026-07-19 10:01:00');
