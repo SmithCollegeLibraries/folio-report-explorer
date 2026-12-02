@@ -227,6 +227,14 @@ php backend/yii migration/audit
 echo "→ Running migrations..."
 php backend/yii migration/run
 
+# ── 9a. Backfill Ask AI history group keys for existing runs ─────────
+echo "→ Backfilling Ask AI history group keys..."
+if php backend/yii history-group/backfill-questions; then
+    echo "  Backfilled Ask AI history group keys."
+else
+    echo "  WARNING: Could not backfill Ask AI history group keys; existing history remains ungrouped."
+fi
+
 # ── 9b. Refresh JSON-first reference bundle used by NL2SQL resolution ───
 echo "→ Refreshing NL2SQL JSON reference bundle..."
 if php backend/yii reference-cache/write-json; then

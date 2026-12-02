@@ -4,6 +4,33 @@ namespace app\services;
 
 final class HistoryGroupKeyService
 {
+    public static function metadataArray($metadata): array
+    {
+        if (is_string($metadata)) {
+            $metadata = json_decode($metadata);
+            if (is_string($metadata)) {
+                $metadata = json_decode($metadata);
+            }
+        }
+        if (is_object($metadata)) {
+            return get_object_vars($metadata);
+        }
+        return is_array($metadata) ? $metadata : [];
+    }
+
+    public static function questionFromMetadata($metadata): string
+    {
+        $metadata = self::metadataArray($metadata);
+        foreach (['originalPrompt', 'originalName', 'nlPrompt'] as $key) {
+            $value = $metadata[$key] ?? null;
+            $question = is_scalar($value) ? trim((string) $value) : '';
+            if ($question !== '') {
+                return $question;
+            }
+        }
+        return '';
+    }
+
     /**
      * Normalize a question without merging distinct query terms or comparison operators.
      */

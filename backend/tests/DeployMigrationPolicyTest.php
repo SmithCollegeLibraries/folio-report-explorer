@@ -28,6 +28,18 @@ function assertDeployPolicyNotContains(string $needle, string $haystack, string 
 assertDeployPolicyContains('set -e', $deploy, 'Deploy should run with set -e behavior.');
 assertDeployPolicyContains('php backend/yii migration/audit', $deploy, 'Deploy should audit migrations before applying them.');
 assertDeployPolicyContains('php backend/yii migration/run', $deploy, 'Deploy should use the ledger-backed migration runner.');
+$migrationPosition = strpos($deploy, 'php backend/yii migration/run');
+$backfillPosition = strpos($deploy, 'if php backend/yii history-group/backfill-questions; then');
+$referencePosition = strpos($deploy, 'if php backend/yii reference-cache/write-json; then');
+if ($migrationPosition === false || $backfillPosition === false || $referencePosition === false
+    || $migrationPosition >= $backfillPosition || $backfillPosition >= $referencePosition) {
+    fwrite(STDERR, "History group backfill should follow migrations and precede the reference cache refresh.\n");
+    exit(1);
+}
+$backfillEnd = strpos($deploy, "\nfi", $backfillPosition);
+$backfillStep = $backfillEnd === false ? '' : substr($deploy, $backfillPosition, $backfillEnd - $backfillPosition);
+assertDeployPolicyContains('else', $backfillStep, 'History group backfill should be non-fatal.');
+assertDeployPolicyContains('WARNING:', $backfillStep, 'A failed history group backfill should print a warning.');
 assertDeployPolicyNotContains('for migration in mysql/migrations/*.sql', $deploy, 'Deploy should not apply migrations with an untracked shell loop.');
 assertDeployPolicyNotContains('$MYSQL_CMD < "$migration" 2>/dev/null || true', $deploy, 'Deploy should not mask migration failures.');
 

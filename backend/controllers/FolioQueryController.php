@@ -1923,14 +1923,13 @@ class FolioQueryController extends Controller
      */
     private function getQueryJobOriginalPrompt(QueryJob $job)
     {
-        $metadata = $this->decodeQueryJobMetadata($job);
-        foreach (['originalPrompt', 'originalName', 'nlPrompt'] as $key) {
-            $value = trim((string)($metadata[$key] ?? ''));
-            if ($value !== '') {
-                return $value;
-            }
+        $metadata = method_exists($job, 'hasAttribute') && !$job->hasAttribute('metadata')
+            ? null
+            : $job->metadata;
+        $question = \app\services\HistoryGroupKeyService::questionFromMetadata($metadata);
+        if ($question !== '') {
+            return $question;
         }
-
         return trim((string)($job->name ?? ''));
     }
 
