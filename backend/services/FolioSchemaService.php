@@ -1825,7 +1825,7 @@ class FolioSchemaService
     {
         return preg_replace_callback("/'((?:''|\\\\.|[^'\\\\])*)'/s", function ($matches) {
             $value = str_replace("''", "'", $matches[1]);
-            if (preg_match('/^(?:[A-Za-z]+[0-9]+|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/iD', $value) !== 1) {
+            if (preg_match('/^(?:(?:in|ho|it)[0-9]{6,}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/iD', $value) !== 1) {
                 return $matches[0];
             }
 

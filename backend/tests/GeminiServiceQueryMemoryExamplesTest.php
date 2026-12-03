@@ -49,8 +49,8 @@ if (PHP_VERSION_ID < 80500) {
     $builder->setAccessible(true);
 }
 
-$exampleSql = "SELECT i.hrid FROM inventory.instance__t i JOIN inventory.location__t l ON l.id = i.effective_location_id WHERE i.hrid IN ('in00000000001','in00000000002') AND i.id = '550e8400-e29b-41d4-a716-446655440000' AND l.name = 'Neilson Library' AND i.status = 'Available' AND i.created_date = '2025-01-02' AND i.count = 3";
-$expectedMaskedSql = "SELECT i.hrid FROM inventory.instance__t i JOIN inventory.location__t l ON l.id = i.effective_location_id WHERE i.hrid IN ('<identifier from the question>','<identifier from the question>') AND i.id = '<identifier from the question>' AND l.name = 'Neilson Library' AND i.status = 'Available' AND i.created_date = '2025-01-02' AND i.count = 3";
+$exampleSql = "SELECT i.hrid FROM inventory.instance__t i JOIN inventory.location__t l ON l.id = i.effective_location_id WHERE i.hrid IN ('in00000000001','in00000000002') AND h.hrid = 'HO00000000002' AND it.hrid = 'it00000000003' AND i.id = '550e8400-e29b-41d4-a716-446655440000' AND i.fiscal_year_code = 'SCFY2026' AND i.year_code = 'FY26' AND i.location_code = 'SC1' AND l.name = 'Neilson Library' AND i.status = 'Available' AND i.created_date = '2025-01-02' AND i.count = 3";
+$expectedMaskedSql = "SELECT i.hrid FROM inventory.instance__t i JOIN inventory.location__t l ON l.id = i.effective_location_id WHERE i.hrid IN ('<identifier from the question>','<identifier from the question>') AND h.hrid = '<identifier from the question>' AND it.hrid = '<identifier from the question>' AND i.id = '<identifier from the question>' AND i.fiscal_year_code = 'SCFY2026' AND i.year_code = 'FY26' AND i.location_code = 'SC1' AND l.name = 'Neilson Library' AND i.status = 'Available' AND i.created_date = '2025-01-02' AND i.count = 3";
 queryMemoryPromptAssert(
     FolioSchemaService::maskExampleSqlIdentifiers($exampleSql) === $expectedMaskedSql,
     'Only HRID and UUID string literals must be masked; all other SQL text and literals must remain unchanged.'
@@ -112,8 +112,13 @@ queryMemoryPromptAssert(
 queryMemoryPromptAssert(
     strpos($context, 'in00000000001') === false
         && strpos($context, 'in00000000002') === false
+        && strpos($context, 'HO00000000002') === false
+        && strpos($context, 'it00000000003') === false
         && strpos($context, '550e8400-e29b-41d4-a716-446655440000') === false
         && strpos($context, 'identifier from the question') !== false
+        && strpos($context, 'SCFY2026') !== false
+        && strpos($context, 'FY26') !== false
+        && strpos($context, 'SC1') !== false
         && strpos($context, 'Neilson Library') !== false
         && strpos($context, 'Available') !== false
         && strpos($context, '2025-01-02') !== false,
