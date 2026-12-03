@@ -1801,7 +1801,9 @@ class FolioSchemaService
         $clean = [];
         foreach ($examples as $example) {
             $question = self::sanitizePromptText((string)($example['question'] ?? ''), $parsedRecordContentType);
-            $sql = self::sanitizePromptText((string)($example['sql'] ?? ''), $parsedRecordContentType);
+            $sql = self::maskExampleSqlIdentifiers(
+                self::sanitizePromptText((string)($example['sql'] ?? ''), $parsedRecordContentType)
+            );
             if ($question === '' || $sql === '') {
                 continue;
             }
@@ -1817,6 +1819,18 @@ class FolioSchemaService
         }
 
         return $clean;
+    }
+
+    public static function maskExampleSqlIdentifiers(string $sql): string
+    {
+        return preg_replace_callback("/'((?:''|\\\\.|[^'\\\\])*)'/s", function ($matches) {
+            $value = str_replace("''", "'", $matches[1]);
+            if (preg_match('/^(?:(?:in|ho|it)[0-9]{6,}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/iD', $value) !== 1) {
+                return $matches[0];
+            }
+
+            return "'<identifier from the question>'";
+        }, $sql);
     }
 
     /**
