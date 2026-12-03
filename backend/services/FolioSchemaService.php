@@ -118,10 +118,22 @@ class FolioSchemaService
     public static function isExcludedDataPatternTable(string $tableName): bool
     {
         $parts = explode('.', $tableName, 2);
-        return count($parts) === 2 && (
-            in_array($parts[0], self::EXCLUDED_SCHEMAS, true)
-            || in_array($tableName, self::EXCLUDED_TABLES, true)
-        );
+        if (count($parts) !== 2) {
+            return false;
+        }
+        $schema = strtolower($parts[0]);
+        $table = strtolower($tableName);
+        foreach (self::EXCLUDED_SCHEMAS as $excludedSchema) {
+            if ($schema === strtolower($excludedSchema)) {
+                return true;
+            }
+        }
+        foreach (self::EXCLUDED_TABLES as $excludedTable) {
+            if ($table === strtolower($excludedTable)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
