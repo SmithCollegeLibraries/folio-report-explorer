@@ -26,8 +26,8 @@ class DataPatternsController extends Controller
     /** @var bool Force regeneration even if cache is fresh. */
     public $force = false;
 
-    /** @var string Distinct sample limit, digits only from 1 through 1000. */
-    public $sampleLimit = '25';
+    /** @var string|int|null Positive sampleLimit; defaults to 25 when omitted. */
+    public $sampleLimit;
 
     /** @inheritdoc */
     public function options($actionID)
@@ -37,20 +37,22 @@ class DataPatternsController extends Controller
 
     /**
      * Generate data_patterns.json by sampling the live LDLite database.
+     * --sampleLimit accepts positive digits, defaults to 25, and must be below PHP_INT_MAX.
      */
     public function actionGenerate()
     {
-        $sampleLimit = $this->validatedSampleLimit();
+        $sampleLimit = DataPatternSamplingService::validateSampleLimit($this->sampleLimit);
         if ($sampleLimit === null) {
-            $this->stderr("sampleLimit must contain digits only and be between 1 and 1000.\n");
+            $this->stderr("sampleLimit must be a positive integer whose increment is representable.\n");
             return ExitCode::UNSPECIFIED_ERROR;
         }
 
         $patternsPath = Yii::getAlias('@app/data/data_patterns.json');
         $locationPath = Yii::getAlias('@app/data/location_reference_cache.json');
         if (!$this->force && is_file($patternsPath)) {
-            $existing = json_decode((string)@file_get_contents($patternsPath), true);
-            if (is_array($existing) && !empty($existing['_discovered_at'])) {
+            $contents = @file_get_contents($patternsPath);
+            $existing = $contents === false ? null : FolioSchemaService::decodeDataPatterns($contents);
+            if ($existing !== null && !empty($existing['_discovered_at'])) {
                 $age = time() - strtotime($existing['_discovered_at']);
                 if ($age < 86400) {
                     $this->stdout("data_patterns.json is fresh (" . round($age / 3600, 1) . "h old). Use --force to regenerate.\n");
@@ -75,16 +77,19 @@ class DataPatternsController extends Controller
         $service = new DataPatternSamplingService($db, $patternsPath, $locationPath);
         try {
             $sampling = $service->sample($allColumns, $sampleLimit);
+            foreach ($sampling['diagnostics'] as $diagnostic) {
+                $this->stderr($diagnostic . "\n");
+            }
             $locationOutput = $this->buildLocationReferenceCache($db);
             $result = $service->publish($sampling, $locationOutput);
+            foreach (array_slice($result['diagnostics'], count($sampling['diagnostics'])) as $diagnostic) {
+                $this->stderr($diagnostic . "\n");
+            }
         } catch (\Throwable $error) {
             $this->stderr($error->getMessage() . "\n");
             return ExitCode::UNSPECIFIED_ERROR;
         }
 
-        foreach ($result['diagnostics'] as $diagnostic) {
-            $this->stderr($diagnostic . "\n");
-        }
         $this->stdout("\nDone! Generated patterns for " . $result['tableCount'] . " tables → {$patternsPath}\n");
         $this->stdout("Tables with JSON-in-text warnings: " . $result['jsonTextTableCount'] . "\n");
         $this->stdout("Sampled columns: " . $result['sampledColumns'] . "\n");
@@ -100,13 +105,8 @@ class DataPatternsController extends Controller
         try {
             $db = Yii::$app->folioDb;
             $locationPath = Yii::getAlias('@runtime/cache/location_reference_cache.json');
-            $service = new DataPatternSamplingService(
-                $db,
-                Yii::getAlias('@app/data/data_patterns.json'),
-                $locationPath
-            );
             $locationOutput = $this->buildLocationReferenceCache($db);
-            $service->publishJson($locationPath, $locationOutput);
+            DataPatternSamplingService::publishJson($locationPath, $locationOutput);
         } catch (\Throwable $error) {
             $this->stderr("Failed to write location_reference_cache.json: " . $error->getMessage() . "\n");
             return ExitCode::UNSPECIFIED_ERROR;
@@ -175,19 +175,6 @@ class DataPatternsController extends Controller
         ];
     }
 
-    private function validatedSampleLimit(): ?int
-    {
-        $raw = (string)$this->sampleLimit;
-        if (!preg_match('/^[0-9]+$/D', $raw)) {
-            return null;
-        }
-        $limit = (int)$raw;
-        if ($limit < 1 || $limit > 1000) {
-            return null;
-        }
-        return $limit;
-    }
-
     private function appendLocationReferenceRows(array &$references, array $rows): void
     {
         foreach ($rows as $row) {
@@ -225,8 +212,8 @@ class DataPatternsController extends Controller
         }
 
         $contents = @file_get_contents($outPath);
-        $data = $contents === false ? null : json_decode($contents, true);
-        if (!is_array($data) || !isset($data['tables']) || !is_array($data['tables'])) {
+        $data = $contents === false ? null : FolioSchemaService::decodeDataPatterns($contents);
+        if ($data === null) {
             $this->stderr("Failed to parse data_patterns.json\n");
             return ExitCode::UNSPECIFIED_ERROR;
         }

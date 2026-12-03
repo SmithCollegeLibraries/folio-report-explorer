@@ -14,23 +14,31 @@ final class Ask008aFixtureDb
     public $calls = [];
     public $values = [];
     public $errors = [];
+    public $distinctErrors = [];
     public $limits = [];
     public $failedLocationQueries = 0;
 
-    public function createCommand($sql, array $params = [])
+    public function createCommand($sql = null, array $params = [])
     {
         $index = count($this->calls);
+        if ($sql !== null) {
+            $sql = preg_replace_callback('/\[\[([^\]]+)\]\]/', function ($matches) { return '"' . $matches[1] . '"'; }, $sql);
+        }
         $this->calls[] = ['sql' => $sql, 'params' => $params, 'operation' => 'created'];
         return new Ask008aFixtureCommand($this, $sql, $params, $index);
     }
 
     public function keyForSql(string $sql): string
     {
-        if (preg_match('/FROM\s+"((?:[^"]|"")+)"\."((?:[^"]|"")+)".*?WHERE\s+"((?:[^"]|"")+)"/is', $sql, $matches)) {
-            $schema = str_replace('""', '"', $matches[1]);
-            $table = str_replace('""', '"', trim($matches[2]));
-            $column = str_replace('""', '"', trim($matches[3]));
-            return $schema . '.' . $table . '.' . $column;
+        if (preg_match('/SELECT(?:\s+DISTINCT)?\s+"((?:[^"]|"")+)"\s+FROM\s+"((?:[^"]|"")+)"\."((?:[^"]|"")+)".*?WHERE\s+"((?:[^"]|"")+)"/is', $sql, $matches)) {
+            $selected = str_replace('""', '"', $matches[1]);
+            $schema = str_replace('""', '"', $matches[2]);
+            $table = str_replace('""', '"', $matches[3]);
+            $filtered = str_replace('""', '"', $matches[4]);
+            if ($selected !== $filtered) {
+                throw new RuntimeException('The selected column must match the filtered column.');
+            }
+            return $schema . '.' . $table . '.' . $filtered;
         }
         return '';
     }
@@ -43,7 +51,7 @@ final class Ask008aFixtureCommand
     private $params;
     private $index;
 
-    public function __construct(Ask008aFixtureDb $db, string $sql, array $params, int $index)
+    public function __construct(Ask008aFixtureDb $db, ?string $sql, array $params, int $index)
     {
         $this->db = $db;
         $this->sql = $sql;
@@ -83,6 +91,9 @@ final class Ask008aFixtureCommand
         if (isset($this->db->errors[$key])) {
             throw new RuntimeException($this->db->errors[$key]);
         }
+        if (isset($this->db->distinctErrors[$key])) {
+            throw new RuntimeException($this->db->distinctErrors[$key]);
+        }
         $limit = $this->params[':lim'] ?? null;
         if (!is_int($limit)) {
             throw new RuntimeException('The DISTINCT query must bind an integer limit.');
@@ -113,6 +124,20 @@ final class Ask008aFixtureCommand
             throw new RuntimeException('Unexpected queryAll SQL.');
         }
         return [];
+    }
+
+    public function setRawSql($sql)
+    {
+        $this->sql = $sql;
+        $this->db->calls[$this->index]['sql'] = $sql;
+        return $this;
+    }
+
+    public function bindValue($name, $value)
+    {
+        $this->params[$name] = $value;
+        $this->db->calls[$this->index]['params'][$name] = $value;
+        return $this;
     }
 }
 
@@ -253,7 +278,7 @@ $serviceColumns = ask008aColumns([
     $poLineTable => ['payment_status', 'order_format', 'receipt_status', 'delivery_type'],
     $purchaseOrderTable => ['order_type', 'close_reason__reason'],
     'inventory.holdings_record__t' => ['receipt_status'],
-    $otherTable => ['collection_type', 'payload'],
+    $otherTable => ['collection_type', 'payload', '245'],
     'users.users__t' => ['status', 'payload'],
 ]);
 $db->values = [
@@ -266,11 +291,17 @@ $db->values = [
     'inventory.holdings_record__t.receipt_status' => ['Open'],
     $otherTable . '.collection_type' => ['unrelated'],
     $otherTable . '.payload' => [' {"synthetic":true}'],
+    $otherTable . '.245' => ['{"synthetic":true}'],
     'users.users__t.status' => ['synthetic-user-status'],
     'users.users__t.payload' => ['{"private":true}'],
 ];
 $serviceArtifact = $root . '/data/service-patterns.json';
-file_put_contents($serviceArtifact, json_encode(['tables' => []]));
+file_put_contents($serviceArtifact, json_encode(['tables' => [
+    'inventory.holdings_record__t' => [
+        'sampleValues' => ['receipt_status' => ['synthetic-old-hint']],
+        'sampleComplete' => ['receipt_status' => true],
+    ],
+]]));
 
 ask008aCase('DISTINCT limit, completeness flips, exact values, configured pairs, and privacy exclusions', function () use ($db, $serviceArtifact, $serviceColumns, $poLineTable, $purchaseOrderTable, $otherTable) {
     $result = ask008aGenerate($db, $serviceArtifact, $serviceColumns);
@@ -281,17 +312,19 @@ ask008aCase('DISTINCT limit, completeness flips, exact values, configured pairs,
     ask008aAssert($tables[$poLineTable]['sampleComplete']['order_format'] === true, '25 values must be marked complete.');
     ask008aAssert(count($tables[$poLineTable]['sampleValues']['order_format']) === 25, 'A NULL plus 25 distinct values must store exactly the 25 non-NULL values.');
     ask008aAssert($tables[$poLineTable]['sampleValues']['receipt_status'] === ['', '0', ' trailing '], 'Empty, zero, and trailing-space values must be preserved exactly.');
+    ask008aAssert($tables[$poLineTable]['sampleComplete']['receipt_status'] === true, 'PO-line receipt status should be complete.');
     ask008aAssert($tables[$purchaseOrderTable]['sampleComplete']['order_type'] === true, 'The purchase order type must be sampled.');
     ask008aAssert($tables[$purchaseOrderTable]['sampleComplete']['close_reason__reason'] === true, 'The close reason must be sampled.');
     ask008aAssert($result['sampledColumns'] === 5, 'The operator summary must count successful samples.');
     ask008aAssert(!isset($tables['inventory.holdings_record__t']['sampleComplete']['receipt_status']), 'Holdings receipt status must not be sampled.');
+    ask008aAssert($tables['inventory.holdings_record__t']['sampleValues']['receipt_status'] === ['synthetic-old-hint'], 'Old ineligible sample values remain hints after their flags are cleared.');
     ask008aAssert(!isset($tables[$poLineTable]['sampleComplete']['delivery_type']), 'Unrelated type columns must not be sampled.');
     ask008aAssert(isset($tables[$otherTable]['columnWarnings']['payload']), 'The JSON-in-text warning pass must persist a synthetic warning.');
     ask008aAssert($result['jsonTextTableCount'] === 1, 'Only the allowed synthetic JSON column should be detected.');
     ask008aAssert(count(array_filter($db->calls, function ($call) { return strpos($call['sql'], '"users"."users__t"') !== false; })) === 0, 'Excluded tables must receive no query in either pass.');
     ask008aAssert(!array_filter($db->calls, function ($call) {
         return strpos($call['sql'], 'SELECT DISTINCT') !== false
-            && strpos($call['sql'], 'inventory.holdings_record__t') !== false
+            && strpos($call['sql'], '"inventory"."holdings_record__t"') !== false
             && strpos($call['sql'], 'receipt_status') !== false;
     }), 'The non-target receipt status must not receive a DISTINCT query.');
     ask008aAssert(!array_filter($db->calls, function ($call) {
@@ -312,6 +345,28 @@ ask008aCase('DISTINCT limit, completeness flips, exact values, configured pairs,
     $excludedColumns = ask008aColumns(['users.Users__t' => ['status', 'payload']]);
     $excludedService->sample($excludedColumns, 25);
     ask008aAssert($excludedDb->calls === [], 'Mixed-case excluded table in discovery and the priority list must receive no commands.');
+
+    $policyDb = new Ask008aFixtureDb();
+    $policyService = new DataPatternSamplingService($policyDb, $serviceArtifact . '.policy', $serviceArtifact . '.policy-location');
+    $policyService->sample(ask008aColumns(['users.departments__t' => ['status']]), 25);
+    ask008aAssert($policyDb->calls === [], 'The shared LDP table policy must block users.departments__t before command creation.');
+
+    $bracketDb = new Ask008aFixtureDb();
+    $bracketTable = 'inventory.synthetic__t';
+    $bracketDb->values[$bracketTable . '.[[status]]'] = ['{"synthetic":true}'];
+    $bracketService = new DataPatternSamplingService($bracketDb, $serviceArtifact . '.bracket', $serviceArtifact . '.bracket-location');
+    $bracketService->sample(ask008aColumns([$bracketTable => ['[[status]]']]), 25);
+    ask008aAssert(count($bracketDb->calls) === 1 && strpos($bracketDb->calls[0]['sql'], '"[[status]]"') !== false,
+        'setRawSql must keep a bracketed identifier intact in the final command text.');
+
+    $emptyGuidancePath = $serviceArtifact . '.empty-guidance';
+    $emptyGuidanceDb = new Ask008aFixtureDb();
+    $emptyGuidanceDb->values['inventory.holdings_record__t.receipt_status'] = ['Open'];
+    ask008aGenerate($emptyGuidanceDb, $emptyGuidancePath, ask008aColumns([
+        'inventory.holdings_record__t' => ['receipt_status'],
+    ]));
+    $emptyGuidance = ask008aReadJson($emptyGuidancePath)['tables'];
+    ask008aAssert(!isset($emptyGuidance['inventory.holdings_record__t']), 'A table with no sample or warning guidance must not be emitted.');
 
     $db->values[$poLineTable . '.payment_status'] = array_map(function ($i) { return 'payment-' . $i; }, range(0, 24));
     $db->values[$poLineTable . '.order_format'] = array_map(function ($i) { return 'format-' . $i; }, range(0, 25));
@@ -337,6 +392,9 @@ ask008aCase('DISTINCT limit, completeness flips, exact values, configured pairs,
     ask008aAssert($afterMissingColumn['sampleValues']['payment_status'] === $flipped['sampleValues']['payment_status'], 'A missing column must retain its previous values as a hint.');
     ask008aAssert((bool) array_filter($missingColumnResult['diagnostics'], function ($line) use ($poLineTable) { return strpos($line, $poLineTable . '.payment_status: column missing') !== false; }), 'The missing-column diagnostic must name the table.column.');
 
+    $beforeMissingTable = ask008aReadJson($serviceArtifact);
+    $beforeMissingTable['tables'][$poLineTable]['sampleComplete']['payment_status'] = true;
+    file_put_contents($serviceArtifact, json_encode($beforeMissingTable));
     $missingTableResult = ask008aGenerate($db, $serviceArtifact, [$otherTable => $serviceColumns[$otherTable]]);
     $afterMissingTable = ask008aReadJson($serviceArtifact)['tables'][$poLineTable];
     ask008aAssert(!isset($afterMissingTable['sampleComplete']), 'A missing table must have no completeness flags.');
@@ -375,19 +433,22 @@ ask008aCase('curated hints, discovery failure, atomic failures, and destination 
     $path = $root . '/data/merge-patterns.json';
     $curated = [
         'folio_source_record.marctab' => ['sampleValues' => ['field' => ['245'], 'sf' => ['a']], 'columnWarnings' => ['manual' => 'Synthetic manual MARC hint.']],
-        $poLineTable => ['columnWarnings' => ['manual_note' => 'Synthetic manual warning.'], 'preferredApproach' => ['Synthetic manual preferred approach.']],
-        $otherTable => ['columnWarnings' => ['payload' => 'Synthetic curated JSON warning.']],
+        $poLineTable => ['preferredApproach' => ['Synthetic manual preferred approach.']],
+        $otherTable => ['columnWarnings' => ['payload' => 'Synthetic manual JSON warning.', '245' => 'Synthetic curated numeric-key warning.']],
+        'circulation.audit_loan__t' => ['preferredApproach' => ['Synthetic curated audit wording.']],
     ];
     file_put_contents($path, json_encode(['tables' => $curated]));
-    $columns = ask008aColumns([$poLineTable => ['payment_status']]);
+    $columns = ask008aColumns([$poLineTable => ['payment_status'], $otherTable => ['payload', '245']]);
     $db->values[$poLineTable . '.payment_status'] = ['Paid'];
     ask008aGenerate($db, $path, $columns);
     ask008aGenerate($db, $path, $columns);
     $tables = ask008aReadJson($path)['tables'];
     ask008aAssert($tables['folio_source_record.marctab']['sampleValues'] === ['field' => ['245'], 'sf' => ['a']], 'Curated field and subfield hints must survive repeated refreshes.');
     ask008aAssert(!isset($tables['folio_source_record.marctab']['sampleComplete']), 'Curated hints must stay unflagged.');
-    ask008aAssert($tables[$poLineTable]['columnWarnings']['manual_note'] === 'Synthetic manual warning.', 'Manual warnings must survive refreshes.');
-    ask008aAssert($tables[$otherTable]['columnWarnings']['payload'] === 'Synthetic curated JSON warning.', 'A curated warning must win over a generated warning for the same JSON column.');
+    ask008aAssert($tables[$otherTable]['columnWarnings']['payload'] === 'Synthetic manual JSON warning.', 'A generated warning must not overwrite a curated warning on the detected JSON column.');
+    ask008aAssert(isset($tables[$otherTable]['columnWarnings'][245]) && $tables[$otherTable]['columnWarnings'][245] === 'Synthetic curated numeric-key warning.'
+        && !isset($tables[$otherTable]['columnWarnings'][0]), 'A curated numeric-key warning must win without reindexing its column name.');
+    ask008aAssert($tables['circulation.audit_loan__t']['preferredApproach'] === ['Synthetic curated audit wording.'], 'Curated baseline wording must override the built-in approach.');
     ask008aAssert(in_array('Synthetic manual preferred approach.', $tables[$poLineTable]['preferredApproach'], true), 'Manual preferred approaches must survive refreshes.');
 
     $oldBytes = file_get_contents($path);
@@ -402,25 +463,15 @@ ask008aCase('curated hints, discovery failure, atomic failures, and destination 
     ask008aAssert(count($db->calls) === $queryCount, 'Whole-discovery failure must not query the database.');
     ask008aAssert(file_get_contents($path) === $oldBytes && filemtime($path) === $oldTime, 'Whole-discovery failure must preserve the artifact and timestamp.');
 
-    $corruptPath = $root . '/data/corrupt-merge.json';
-    $corruptBytes = '{"tables":"bad"}';
-    file_put_contents($corruptPath, $corruptBytes);
-    $corruptLocation = $corruptPath . '.location-cache';
-    file_put_contents($corruptLocation, 'old location bytes');
-    $corruptTime = filemtime($corruptPath);
-    $corruptLocationTime = filemtime($corruptLocation);
-    try {
-        ask008aGenerate($db, $corruptPath, $columns);
-        throw new RuntimeException('Corrupt existing patterns were accepted for merging.');
-    } catch (RuntimeException $error) {
-        ask008aAssert(strpos($error->getMessage(), 'cannot be decoded') !== false, 'Corrupt existing patterns must fail before publication.');
-    }
-    ask008aAssert(file_get_contents($corruptPath) === $corruptBytes && filemtime($corruptPath) === $corruptTime, 'Corrupt existing patterns must remain byte-for-byte unchanged.');
-    ask008aAssert(file_get_contents($corruptLocation) === 'old location bytes' && filemtime($corruptLocation) === $corruptLocationTime, 'Corrupt merge failure must not publish the location cache.');
-
+    $baselinePath = $root . '/data/clean-rebuild.json';
+    ask008aGenerate($db, $baselinePath, $columns);
+    $baseline = ask008aReadJson($baselinePath)['tables']['circulation.audit_loan__t']['preferredApproach'];
+    ask008aAssert(in_array('PREFERRED for all circulation counts and statistics. One row per loan action.', $baseline, true), 'A clean rebuild must include the baseline audit-loan approach.');
 
     $publishFailure = $root . '/data/publish-failure.json';
     file_put_contents($publishFailure, json_encode(['tables' => []]));
+    $oldLocation = json_encode(['references' => ['synthetic-old-location']]);
+    file_put_contents($publishFailure . '.location-cache', $oldLocation);
     $db->values[$poLineTable . '.payment_status'] = ['Synthetic value'];
     $writer = function ($temporaryPath, $contents) use ($publishFailure) {
         if (strpos($temporaryPath, $publishFailure . '.location-cache.tmp.') !== false) {
@@ -435,6 +486,7 @@ ask008aCase('curated hints, discovery failure, atomic failures, and destination 
         ask008aAssert(strpos($error->getMessage(), 'complete') !== false, 'Short writes must fail the full-byte-count check.');
     }
     ask008aAssert(file_get_contents($publishFailure) === json_encode(['tables' => []]), 'Publish failure must preserve the old artifact byte-for-byte.');
+    ask008aAssert(file_get_contents($publishFailure . '.location-cache') === $oldLocation, 'A second-file staging failure must leave the old location cache intact.');
     ask008aAssert(ask008aTempFiles($publishFailure) === [] && ask008aTempFiles($publishFailure . '.location-cache') === [], 'Publish failure must remove temporary files.');
 
     chmod($path, 01750);
@@ -490,15 +542,18 @@ ask008aCase('command aliases, fresh-run skip, forced location refresh, show stat
     $oldPatternsTime = filemtime($patternPath);
     $oldLocationTime = filemtime($locationPath);
     $db->failedLocationQueries = 1;
+    $db->distinctErrors[$poLineTable . '.payment_status'] = 'Synthetic sample failure before location refresh.';
     $db->calls = [];
     $failedLocation = new Ask008aTestController('data-patterns', $app);
     $failedLocation->force = true;
     ask008aAssert($failedLocation->actionGenerate() !== ExitCode::OK, 'A failed location refresh must fail generation.');
+    ask008aAssert(strpos($failedLocation->errors, $poLineTable . '.payment_status:') !== false, 'Scan diagnostics must be printed even when a later location query fails.');
     clearstatcache(true, $patternPath);
     clearstatcache(true, $locationPath);
     ask008aAssert(file_get_contents($patternPath) === $stalePatterns && filemtime($patternPath) === $oldPatternsTime, 'Failed location refresh must preserve data_patterns.json bytes and timestamp.');
     ask008aAssert(file_get_contents($locationPath) === $oldLocation && filemtime($locationPath) === $oldLocationTime, 'Failed location refresh must preserve location cache bytes and timestamp.');
     $samplesBeforeRetry = count(array_filter($db->calls, function ($call) { return strpos($call['sql'], 'SELECT DISTINCT') === 0; }));
+    unset($db->distinctErrors[$poLineTable . '.payment_status']);
     $retry = new Ask008aTestController('data-patterns', $app);
     ask008aAssert($retry->actionGenerate() === ExitCode::OK, 'An unforced retry after location failure must run and succeed.');
     $samplesAfterRetry = count(array_filter($db->calls, function ($call) { return strpos($call['sql'], 'SELECT DISTINCT') === 0; }));
@@ -518,17 +573,28 @@ ask008aCase('command aliases, fresh-run skip, forced location refresh, show stat
     clearstatcache(true, $locationPath);
     ask008aAssert(file_get_contents($patternPath) === $beforeBadOption && filemtime($patternPath) === $beforeBadOptionTime, 'Malformed sampleLimit must not write data_patterns.json.');
     ask008aAssert(file_get_contents($locationPath) === $beforeBadOptionLocation && filemtime($locationPath) === $beforeBadOptionLocationTime, 'Malformed sampleLimit must not write the location cache.');
+
+    $db->calls = [];
+    $bareFlag = $app->runAction('data-patterns/generate', ['sampleLimit' => true]);
+    ask008aAssert($bareFlag !== ExitCode::OK && $db->calls === [], 'A valueless --sampleLimit must fail before discovery or sampling.');
+    ask008aAssert(file_get_contents($patternPath) === $beforeBadOption && file_get_contents($locationPath) === $beforeBadOptionLocation, 'A valueless --sampleLimit must not write either artifact.');
+
     ask008aSetSchemaCache('discoveredColumns', $commandColumns);
     ask008aSetSchemaCache('discoveredMap', null);
 
-    $corruptCommandBytes = '{"tables":"bad"}';
+    $db->limits = [];
+    $largeLimit = $app->runAction('data-patterns/generate', ['sampleLimit' => '1001', 'force' => true]);
+    ask008aAssert($largeLimit === ExitCode::OK && end($db->limits) === 1002, 'A positive sampleLimit above 1000 must be accepted and bind its increment.');
+
+    $corruptCommandBytes = json_encode(['_discovered_at' => date('c'), 'tables' => 'bad']);
     file_put_contents($patternPath, $corruptCommandBytes);
     $validLocationBytes = file_get_contents($locationPath);
     $corruptCommandTime = filemtime($patternPath);
     $validLocationTime = filemtime($locationPath);
+    $db->calls = [];
     $corruptCommand = new Ask008aTestController('data-patterns', $app);
-    $corruptCommand->force = true;
     ask008aAssert($corruptCommand->actionGenerate() !== ExitCode::OK, 'An existing corrupt artifact must make command generation fail.');
+    ask008aAssert((bool) array_filter($db->calls, function ($call) { return $call['operation'] === 'queryColumn'; }), 'A fresh but malformed artifact must not count as fresh.');
     clearstatcache(true, $patternPath);
     clearstatcache(true, $locationPath);
     ask008aAssert(file_get_contents($patternPath) === $corruptCommandBytes && filemtime($patternPath) === $corruptCommandTime, 'Corrupt merge input must remain unchanged by the command.');

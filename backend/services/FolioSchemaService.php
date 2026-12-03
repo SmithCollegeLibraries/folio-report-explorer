@@ -1922,6 +1922,15 @@ class FolioSchemaService
         return $clean;
     }
 
+    public static function decodeDataPatterns(string $contents): ?array
+    {
+        $data = json_decode($contents, true);
+        if (!is_array($data) || !isset($data['tables']) || !is_array($data['tables'])) {
+            return null;
+        }
+        return $data;
+    }
+
     /**
      * Load data patterns from data_patterns.json.
      * Returns column type warnings, sample values, and preferred query approaches
@@ -1941,8 +1950,8 @@ class FolioSchemaService
         if ($contents === false) {
             return [];
         }
-        $data = json_decode($contents, true);
-        if (!is_array($data) || !isset($data['tables']) || !is_array($data['tables'])) {
+        $data = self::decodeDataPatterns($contents);
+        if ($data === null) {
             return [];
         }
         return $data['tables'];
