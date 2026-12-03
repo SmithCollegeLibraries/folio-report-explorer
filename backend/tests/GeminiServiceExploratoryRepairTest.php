@@ -297,6 +297,15 @@ class QueryMemoryTestApplication
         }
         return null;
     }
+
+    public function __isset($name)
+    {
+        if ($name === 'user') {
+            $this->userReads++;
+            return true;
+        }
+        return false;
+    }
 }
 
 $queryMemoryAmbientUser = new QueryMemoryAmbientUser();
@@ -314,10 +323,12 @@ require_once __DIR__ . '/../exceptions/PolicyViolationException.php';
 require_once __DIR__ . '/../services/QueryFamilyContractService.php';
 require_once __DIR__ . '/../services/QueryFamilySlotService.php';
 require_once __DIR__ . '/../services/GeminiService.php';
+require_once __DIR__ . '/../services/AskGenerationEvidenceService.php';
 
 use app\exceptions\PolicyViolationException;
 use app\exceptions\ExploratorySqlValidationException;
 use app\services\GeminiService;
+use app\services\AskGenerationEvidenceService;
 use app\services\QueryMemoryService;
 use app\services\SqlBuilderService;
 use yii\httpclient\TestTransport;
@@ -1171,6 +1182,42 @@ foreach (['recoveryContext', 'recoveryItems', 'attemptedPlan', 'suggestions', 'u
 repairAssertSame(false, strpos(strtolower(json_encode($exhausted)), 'request is preserved') !== false, 'Exhaustion must not promise request preservation.');
 repairAssertSame('exhausted', terminalTelemetryOutcomes()[0]['outcome'] ?? null, 'Repair exhaustion should emit a terminal exhausted outcome.');
 
+$preflightRetryQuestion = 'Show synthetic inventory items';
+$preflightRetrySql = 'SELECT id FROM inventory.item__t';
+Yii::$app->db->rows = [];
+Yii::$app->db->failure = null;
+TestTransport::$responses = [geminiText($preflightRetrySql)];
+$preflightRetryResult = GeminiService::regenerateAiBuiltSqlAfterExhaustion(
+    $preflightRetryQuestion,
+    null,
+    $preflightRetryQuestion,
+    [
+        'routeReason' => 'feedback_replacement',
+        'repairAttempts' => 2,
+        '_askEvidence' => [
+            'validationStatus' => 'exhausted',
+            'initialSql' => 'SELECT original_id FROM inventory.item__t',
+            'finalSql' => null,
+            'repairAttempts' => 2,
+            'freshGenerationAttempts' => 0,
+        ],
+    ]
+);
+repairAssertSame($preflightRetrySql, $preflightRetryResult['sql'] ?? null, 'A fresh preflight retry must return its queued SQL.');
+$preflightRetryResult['validationSummary'] = ['status' => 'validated', 'repairAttempts' => 0];
+$preflightRetryRecord = AskGenerationEvidenceService::build($preflightRetryResult, [
+    'prompt' => $preflightRetryQuestion,
+]);
+repairAssertSame(
+    ['validated', $preflightRetrySql, hash('sha256', $preflightRetrySql)],
+    [
+        $preflightRetryRecord['validationStatus'] ?? null,
+        $preflightRetryRecord['generatedSql'] ?? null,
+        $preflightRetryRecord['sqlHash'] ?? null,
+    ],
+    'A passing fresh preflight must record its validated status, SQL, and hash instead of the prior cycle status.'
+);
+
 $explicitRecoveryPrompt = 'For instance numbers in0001, in0002, show title, barcode, and publication date. Limit 20.';
 TestTransport::$responses = [
     geminiText("SELECT inst.title, item.barcode, inst.publication_date FROM inventory.instance__t inst JOIN inventory.item__t item ON item.id = inst.id WHERE inst.hrid IN ('in0001','in0002','in9999') LIMIT 20"),
@@ -1184,6 +1231,10 @@ $explicitRecovery = GeminiService::generateSqlWithShadow($explicitRecoveryPrompt
 repairAssertSame(true, isset($explicitRecovery['sql']), 'Explicit-value exhaustion must start a fresh AI generation cycle.');
 repairAssertSame(4, count(TestTransport::$requests), 'Explicit-value recovery must use one fresh AI request after the first bounded cycle.');
 repairAssertSame(1, $explicitRecovery['_askEvidence']['freshGenerationAttempts'] ?? null, 'Explicit-value recovery evidence must record the fresh generation cycle.');
+$explicitRecoveryRecord = AskGenerationEvidenceService::build($explicitRecovery, [
+    'prompt' => $explicitRecoveryPrompt,
+]);
+repairAssertSame('validated', $explicitRecoveryRecord['validationStatus'] ?? null, 'The in-service fresh generation cycle must record its validated status.');
 
 $routedExplicitPrompt = 'For instance numbers in0001, in0002, show title, barcode, and publication date. Limit 20.';
 $routedReferencePrompt = $routedExplicitPrompt

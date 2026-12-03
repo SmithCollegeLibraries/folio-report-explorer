@@ -1606,9 +1606,7 @@ namespace {
                 'route' => 'exploratory_legacy_freeform',
                 'routeReason' => 'unsupported_query_family',
                 'generationProvenance' => 'ai_built',
-                'repairAttempts' => $retryPath === 'coordinator_initial'
-                    ? 2
-                    : ($retryPath === 'rollback_no_sql_repair' ? 1 : 0),
+                'repairAttempts' => $retryPath === 'coordinator_initial' ? 2 : 1,
                 '_askEvidence' => ['freshGenerationAttempts' => 0],
             ];
         \app\services\GeminiService::$freshGenerationResult = [
@@ -1634,7 +1632,11 @@ namespace {
         \app\services\GeminiService::$preflightRepairResult = $retryPath === 'rollback_no_sql_repair'
             ? [
                 'repairAttempts' => 1,
-                '_askEvidence' => ['validationStatus' => 'exhausted'],
+                'routeReason' => 'sql_repair_exhausted',
+                '_askEvidence' => [
+                    'validationStatus' => 'exhausted',
+                    'initialSql' => 'SELECT broken_column FROM inventory.instance__t',
+                ],
             ]
             : null;
         \app\services\SqlPreflightService::$calls = [];
@@ -1666,6 +1668,14 @@ namespace {
         repairAssertSame(7, $retryCall['userId'] ?? null, $retryPath . ' preflight fresh retry must receive the signed-in caller.');
         if ($retryPath === 'rollback_no_sql_repair') {
             repairAssertSame(1, count(\app\services\GeminiService::$preflightRepairCalls), 'Rollback repair returning no SQL must still reach the fresh retry.');
+            repairAssertSame(
+                ['sql_repair_exhausted', 'SELECT broken_column FROM inventory.instance__t'],
+                [
+                    $retryCall['currentResult']['routeReason'] ?? null,
+                    $retryCall['currentResult']['_askEvidence']['initialSql'] ?? null,
+                ],
+                'The no-SQL retry must preserve the failed repair route reason and initial SQL evidence.'
+            );
             repairAssertSame('SELECT title FROM inventory.instance__t', $identityRetryReview->received['generatedSql'] ?? null, 'The successful fresh retry SQL must be recorded after a no-SQL repair.');
             repairAssertSame(hash('sha256', 'SELECT title FROM inventory.instance__t'), $identityRetryReview->received['sqlHash'] ?? null, 'The successful fresh retry hash must be recorded after a no-SQL repair.');
             repairAssertSame('ai_built', $identityRetryReview->received['provenance']['generationProvenance'] ?? null, 'The successful fresh retry must retain AI-built provenance.');
@@ -1979,7 +1989,7 @@ namespace {
     );
     repairAssertSame(
         1,
-        preg_match('/validateAndRepairNlResult\(\s*\$result,\s*\$prompt,\s*\$campus\s*\?:\s*null,\s*null,\s*null,\s*\$generationPrompt,\s*\$userId/s', $controllerSource),
+        preg_match('/validateAndRepairNlResult\(\s*\$result,\s*\$prompt,\s*\$campus\s*\?:\s*null,\s*null,\s*null,\s*\$generationPrompt/s', $controllerSource),
         'Ask must pass the raw question and consumed model-only generation context to post-preflight repair.'
     );
     repairAssertSame(

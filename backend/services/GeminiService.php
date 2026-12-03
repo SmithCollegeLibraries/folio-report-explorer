@@ -6812,6 +6812,7 @@ PROMPT;
         $freshEvidence = is_array($freshResult['_askEvidence'] ?? null)
             ? $freshResult['_askEvidence']
             : [];
+        unset($previousEvidence['validationStatus']);
 
         return self::withAskEvidence($freshResult, array_merge(
             $previousEvidence,
