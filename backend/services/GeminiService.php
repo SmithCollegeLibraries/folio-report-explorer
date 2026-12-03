@@ -182,6 +182,13 @@ class GeminiService
             $rawQuestion,
             self::loadAcceptedClarificationKeys($userId)
         );
+        if (!empty($explicitReportRequest['needsClarification'])) {
+            return AskResponseContractService::normalizeMode(self::withAskEvidence(
+                self::explicitIdentifierOverflowResponse($explicitReportRequest),
+                $askEvidence
+            ));
+        }
+
         if (!$twoLaneEnabled && !empty($referenceResolution['needsClarification'])) {
             self::logRouteSelection('clarification', (string)($referenceResolution['routeReason'] ?? 'reference_resolver_batch_clarification'), [
                 'clarificationBatchId' => $referenceResolution['clarificationBatchId'] ?? null,
@@ -199,43 +206,6 @@ class GeminiService
             ]);
             return AskResponseContractService::normalizeMode(self::withAskEvidence(
                 $referenceResolution,
-                $askEvidence
-            ));
-        }
-
-        if (!empty($explicitReportRequest['needsClarification'])) {
-            if ($twoLaneEnabled) {
-                $resourceFailure = [
-                    'errorType' => 'configured_resource_limit',
-                    'message' => 'This report includes more than 500 identifiers. Please retry with 500 or fewer identifiers.',
-                    'route' => 'configured_resource_limit',
-                    'routeReason' => 'too_many_explicit_identifiers',
-                    'validationSummary' => [
-                        'status' => 'rejected',
-                        'repairAttempts' => 0,
-                    ],
-                ];
-                return AskResponseContractService::normalizeMode(self::withAskEvidence(
-                    $resourceFailure,
-                    $askEvidence
-                ));
-            }
-
-            $clarification = [
-                'needsClarification' => true,
-                'clarificationType' => 'too_many_explicit_identifiers',
-                'clarificationKey' => 'explicit_report_values.too_many_identifiers',
-                'question' => 'This report names more than 500 identifiers. Please split it into smaller reports so every value can be preserved exactly.',
-                'inputType' => 'free_text',
-                'freeTextAllowed' => true,
-                'options' => [],
-                'warnings' => [],
-                'suggestions' => [],
-                'route' => 'clarification',
-                'routeReason' => 'too_many_explicit_identifiers',
-            ];
-            return AskResponseContractService::normalizeMode(self::withAskEvidence(
-                $clarification,
                 $askEvidence
             ));
         }
@@ -603,6 +573,41 @@ class GeminiService
             '',
             $userId
         );
+    }
+
+    public static function explicitIdentifierOverflowResponse(?array $request = null): array
+    {
+        $maximum = ExplicitReportRequestService::MAX_IDENTIFIERS;
+        if (self::isTwoLaneEnabled()) {
+            $response = [
+                'errorType' => 'configured_resource_limit',
+                'message' => 'This report includes more than ' . $maximum . ' identifiers. Please retry with ' . $maximum . ' or fewer identifiers.',
+                'route' => 'configured_resource_limit',
+                'routeReason' => 'too_many_explicit_identifiers',
+                'validationSummary' => [
+                    'status' => 'rejected',
+                    'repairAttempts' => 0,
+                ],
+            ];
+        } else {
+            $response = [
+                'needsClarification' => true,
+                'clarificationType' => 'too_many_explicit_identifiers',
+                'clarificationKey' => 'explicit_report_values.too_many_identifiers',
+                'question' => 'This report names more than ' . $maximum . ' identifiers. Please split it into smaller reports so every value can be preserved exactly.',
+                'inputType' => 'free_text',
+                'freeTextAllowed' => true,
+                'options' => [],
+                'warnings' => [],
+                'suggestions' => [],
+                'route' => 'clarification',
+                'routeReason' => 'too_many_explicit_identifiers',
+            ];
+        }
+        if ($request !== null) {
+            $response = self::withAskEvidence($response, self::explicitReportRequestEvidence($request));
+        }
+        return $response;
     }
 
     private static function isRetryableAiBuiltExhaustion(array $result): bool

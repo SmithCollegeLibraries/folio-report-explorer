@@ -167,6 +167,38 @@ replacementAssert(stripos($controller->captured['generationPrompt'] ?? '', 'mate
 replacementAssert(($controller->reviewRecorder->records[0]['parentGenerationId'] ?? null) === 'generation-rejected', 'Persisted replacement evidence must link to the rejected generation.');
 replacementAssert($db->createCommand('SELECT replacement_generation_id FROM ai_query_feedback WHERE id = :id', [':id' => $feedbackId])->queryScalar() === ($replacement['generationId'] ?? null), 'Successful replacement generation must be stored on the feedback row.');
 
+$overflowValues = [];
+foreach (range(1, 1001) as $identifierNumber) {
+    $overflowValues[] = sprintf('in%05d', $identifierNumber);
+}
+$db->createCommand()->update('ai_report_generations', [
+    'original_question' => "Using the instance numbers below.\n" . implode("\n", $overflowValues),
+], ['id' => 'generation-rejected'])->execute();
+Yii::$app->params['nl2sqlTwoLaneEnabled'] = false;
+Yii::$app->request->setBodyParams(['resolvedContext' => $scope]);
+$overflowController = replacementController([]);
+$overflow = $overflowController->actionQueryFeedbackReplacement($feedbackId);
+replacementAssert(($overflow['needsClarification'] ?? null) === true, 'Rollback replacement overflow must return the explicit-identifier clarification.');
+replacementAssert(($overflow['clarificationType'] ?? null) === 'too_many_explicit_identifiers', 'Replacement overflow must retain the explicit identifier clarification type.');
+replacementAssert(($overflow['routeReason'] ?? null) === 'too_many_explicit_identifiers', 'Replacement overflow must retain the explicit identifier reason.');
+replacementAssert(strpos((string)($overflow['question'] ?? ''), '1000') !== false, 'Replacement overflow must name the 1,000 identifier limit.');
+replacementAssert(($overflow['parentGenerationId'] ?? null) === 'generation-rejected', 'Replacement overflow must return the parent generation ID.');
+replacementAssert($overflowController->captured === [], 'An over-limit stored question must stop before the replacement generation method.');
+$replacementEvidence = $overflowController->reviewRecorder->records[0]['confidenceEvidence']['explicitReportRequest'] ?? [];
+replacementAssert(count($replacementEvidence['identifiers']['instance_hrid'] ?? []) === 1000, 'Replacement evidence must retain the extracted request with exactly 1,000 HRIDs.');
+replacementAssert(($replacementEvidence['clarificationReason'] ?? null) === 'too_many_explicit_identifiers', 'Replacement evidence must retain the trusted overflow reason.');
+
+Yii::$app->params['nl2sqlTwoLaneEnabled'] = true;
+Yii::$app->request->setBodyParams(['resolvedContext' => $scope]);
+$twoLaneOverflowController = replacementController([]);
+$twoLaneOverflow = $twoLaneOverflowController->actionQueryFeedbackReplacement($feedbackId);
+replacementAssert(($twoLaneOverflow['errorType'] ?? null) === 'configured_resource_limit', 'Two-lane replacement overflow must return the configured resource-limit response.');
+replacementAssert(($twoLaneOverflow['routeReason'] ?? null) === 'too_many_explicit_identifiers', 'Two-lane replacement overflow must retain the explicit identifier reason.');
+replacementAssert(($twoLaneOverflow['parentGenerationId'] ?? null) === 'generation-rejected', 'Two-lane replacement overflow must return the parent generation ID.');
+replacementAssert($twoLaneOverflowController->captured === [], 'Two-lane replacement overflow must stop before fresh generation.');
+$twoLaneReplacementEvidence = $twoLaneOverflowController->reviewRecorder->records[0]['confidenceEvidence']['explicitReportRequest'] ?? [];
+replacementAssert(count($twoLaneReplacementEvidence['identifiers']['instance_hrid'] ?? []) === 1000, 'Two-lane replacement evidence must retain the extracted request.');
+
 Yii::$app->user->setIdentity(new QueryReplacementIdentity(18));
 Yii::$app->request->setBodyParams(['resolvedContext' => $scope]);
 $forbidden = replacementController(['sql' => $differentSql, 'dataSource' => 'local'])

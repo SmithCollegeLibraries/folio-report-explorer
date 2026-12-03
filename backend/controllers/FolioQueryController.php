@@ -12,6 +12,7 @@ use app\services\FolioSchemaService;
 use app\services\SqlBuilderService;
 use app\services\LocalReportSqlService;
 use app\services\GeminiService;
+use app\services\ExplicitReportRequestService;
 use app\services\SettingsService;
 use app\services\DatabaseRetryService;
 use app\services\IndexRecommendationService;
@@ -2459,6 +2460,10 @@ class FolioQueryController extends Controller
             return ['state' => 'handled', 'result' => $result];
         }
 
+        if (($result['clarificationType'] ?? null) === 'too_many_explicit_identifiers') {
+            return ['state' => 'handled', 'reason' => 'too_many_explicit_identifiers', 'result' => $result];
+        }
+
         $errorType = trim((string)($result['errorType'] ?? ''));
         if ($errorType === 'request_blocked') {
             return ['state' => 'request_blocked', 'reason' => 'explicit_write_intent', 'result' => $result];
@@ -3535,6 +3540,7 @@ class FolioQueryController extends Controller
             Yii::$app->response->statusCode = 409;
             return ['error' => 'The rejected report is missing trusted generation evidence.'];
         }
+        $explicitReportRequest = ExplicitReportRequestService::extract($question);
 
         $generationPrompt = $this->buildQueryReplacementPrompt(
             $question,
@@ -3557,8 +3563,14 @@ class FolioQueryController extends Controller
                 $generationPrompt,
                 $campus,
                 $userId,
-                $rejectedSqlHash
+                $rejectedSqlHash,
+                $explicitReportRequest
             ): array {
+                if (!empty($explicitReportRequest['needsClarification'])) {
+                    return $this->coordinatorOutcomeFromResult(
+                        GeminiService::explicitIdentifierOverflowResponse($explicitReportRequest)
+                    );
+                }
                 for ($attempt = 0; $attempt < 2; $attempt++) {
                     try {
                         $candidate = $this->generateReplacementAiSql(

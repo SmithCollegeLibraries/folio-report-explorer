@@ -3,13 +3,14 @@
 namespace app\services;
 
 require_once __DIR__ . '/ExploratorySqlAnalysisService.php';
+require_once __DIR__ . '/ExplicitIdentifierListService.php';
 
 /**
  * Extracts only explicitly labelled report values and checks their SQL coverage.
  */
 final class ExplicitReportRequestService
 {
-    private const MAX_IDENTIFIERS = 500;
+    public const MAX_IDENTIFIERS = 1000;
 
     // An identifier label only introduces values when the request frames it as a
     // filter ("for barcode X") or marks the values explicitly ("barcodes are X").
@@ -28,43 +29,15 @@ final class ExplicitReportRequestService
     public static function extract(string $prompt): array
     {
         $identifiers = [];
-        self::appendIdentifiers(
-            $identifiers,
-            'instance_hrid',
-            self::extractAnchoredValues(
-                $prompt,
-                self::anchorPattern('instance\s*(?:numbers?|hrids?)'),
-                '/^in[0-9][a-z0-9_-]*$/i'
-            )
-        );
-        self::appendIdentifiers(
-            $identifiers,
-            'item_barcode',
-            self::extractAnchoredValues(
-                $prompt,
-                self::anchorPattern('(?:item\s+)?barcodes?'),
-                '/^[a-z0-9_-]+$/i'
-            )
-        );
-        self::appendIdentifiers(
-            $identifiers,
-            'instance_id',
-            self::extractAnchoredValues(
-                $prompt,
-                self::anchorPattern('instance\s+ids?'),
-                '/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i'
-            )
-        );
-        self::appendIdentifiers(
-            $identifiers,
-            'item_id',
-            self::extractAnchoredValues(
-                $prompt,
-                self::anchorPattern('item\s+ids?'),
-                '/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i'
-            )
-        );
-
+        $barcodeMatches = $hridMatches = [];
+        $uuidPattern = '/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i';
+        $barcodes = self::extractAnchoredValues($prompt, self::anchorPattern('(?:item\s+)?barcodes?'), '/^[a-z0-9_-]+$/i', $barcodeMatches);
+        self::extractAnchoredValues($prompt, self::anchorPattern(ExplicitIdentifierListService::INSTANCE_LABEL), '/^' . ExplicitIdentifierListService::HRID_TOKEN . '$/i', $hridMatches);
+        $instanceHrids = ExplicitIdentifierListService::mergeHridValues($prompt, $hridMatches, ExplicitIdentifierListService::extractDetachedValues($prompt), $barcodeMatches);
+        self::appendIdentifiers($identifiers, 'instance_hrid', $instanceHrids);
+        self::appendIdentifiers($identifiers, 'item_barcode', $barcodes);
+        self::appendIdentifiers($identifiers, 'instance_id', self::extractAnchoredValues($prompt, self::anchorPattern('instance\s+ids?'), $uuidPattern));
+        self::appendIdentifiers($identifiers, 'item_id', self::extractAnchoredValues($prompt, self::anchorPattern('item\s+ids?'), $uuidPattern));
         $overflow = self::identifierCount($identifiers) > self::MAX_IDENTIFIERS;
         if ($overflow) {
             $identifiers = self::limitedIdentifiers($identifiers, self::MAX_IDENTIFIERS);
@@ -160,43 +133,70 @@ final class ExplicitReportRequestService
     {
         $article = '(?:an?\s+|the\s+)?';
 
-        return '/(?:'
+        return '/(?<filter>'
             // "for barcode X", "filtered by instance number Y"
             . '\b' . self::IDENTIFIER_FILTER_LEAD_INS . '\s+' . $article . $label . '\b\s*'
             . self::IDENTIFIER_VALUE_MARKERS . '?'
-            // "instance IDs X and item IDs Y" — a conjunction continues an
-            // identifier phrase, but not a comma-separated output list
-            // ("title, call number, and barcode, ...").
-            . '|(?<![,;])\s+and\s+' . $article . $label . '\b\s*' . self::IDENTIFIER_VALUE_MARKERS . '?'
+            . ')|(?<conjunction>(?<![,;])\s+and\s+' . $article . $label . '\b\s*' . self::IDENTIFIER_VALUE_MARKERS . '?)'
             // "barcodes are X, Y", "instance HRIDs: X"
-            . '|\b' . $label . '\b\s*' . self::IDENTIFIER_VALUE_MARKERS
-            . ')\s*/i';
+            . '|(?<marked>\b' . $label . '\b\s*' . self::IDENTIFIER_VALUE_MARKERS . ')'
+            . '/i';
     }
 
-    private static function extractAnchoredValues(string $prompt, string $anchorPattern, string $valuePattern): array
+    private static function extractAnchoredValues(
+        string $prompt,
+        string $anchorPattern,
+        string $valuePattern,
+        ?array &$positionedValues = null
+    ): array
     {
+        if ($positionedValues !== null) {
+            $positionedValues = [];
+        }
         if (preg_match_all($anchorPattern, $prompt, $anchors, PREG_OFFSET_CAPTURE) !== false) {
             $values = [];
-            foreach ($anchors[0] as $anchor) {
+            foreach ($anchors[0] as $index => $anchor) {
                 $tail = substr($prompt, $anchor[1] + strlen($anchor[0]));
-                $values = array_merge($values, self::readValueSequence($tail, $valuePattern));
+                $sequencePositions = [];
+                $values = array_merge($values, self::readValueSequence(
+                    $tail,
+                    $valuePattern,
+                    $anchor[1] + strlen($anchor[0]),
+                    $sequencePositions
+                ));
+                if ($positionedValues !== null) {
+                    $conjunction = ($anchors['conjunction'][$index][1] ?? -1) >= 0;
+                    foreach ($sequencePositions as $sequencePosition) {
+                        $sequencePosition['anchorOffset'] = $anchor[1];
+                        $sequencePosition['conjunction'] = $conjunction;
+                        $positionedValues[] = $sequencePosition;
+                    }
+                }
             }
             return $values;
         }
         return [];
     }
 
-    private static function readValueSequence(string $tail, string $valuePattern): array
+    private static function readValueSequence(
+        string $tail,
+        string $valuePattern,
+        int $baseOffset,
+        array &$positionedValues
+    ): array
     {
         $values = [];
         $offset = 0;
-        while (preg_match('/\G\s*(?:,|;|\band\b)?\s*(?:"([^"]+)"|\'([^\']+)\'|([a-z0-9_-]+))\s*/i', $tail, $match, 0, $offset) === 1) {
-            $value = $match[1] !== '' ? $match[1] : ($match[2] !== '' ? $match[2] : $match[3]);
+        while (preg_match('/\G\s*(?:,|;|\band\b)?\s*(?:"([^"]+)"|\'([^\']+)\'|([a-z0-9_-]+))\s*/i', $tail, $match, PREG_OFFSET_CAPTURE, $offset) === 1) {
+            $group = $match[1][0] !== '' ? 1 : ($match[2][0] !== '' ? 2 : 3);
+            $value = $match[$group][0];
             if (self::isValueSequenceTerminator($value) || preg_match($valuePattern, $value) !== 1) {
                 break;
             }
-            $values[] = self::normalizeIdentifier($value);
-            $offset += strlen($match[0]);
+            $value = self::normalizeIdentifier($value);
+            $values[] = $value;
+            $positionedValues[] = ['value' => $value, 'offset' => $baseOffset + $match[$group][1]];
+            $offset += strlen($match[0][0]);
         }
         return $values;
     }
@@ -216,7 +216,7 @@ final class ExplicitReportRequestService
     private static function requestedFields(string $prompt): array
     {
         $positions = [];
-        if (preg_match_all('/\b(?:show|include|return|display|provide|generate)\b([^.!?]*)/i', $prompt, $clauses, PREG_OFFSET_CAPTURE) !== false) {
+        if (preg_match_all('/\b(?:' . ExplicitIdentifierListService::OUTPUT_ACTIONS . ')\b([^.!?]*)/i', $prompt, $clauses, PREG_OFFSET_CAPTURE) !== false) {
             foreach ($clauses[1] as $clause) {
                 $outputText = self::outputTextBeforeIdentifierFilter($clause[0]);
                 foreach (self::OUTPUT_PATTERNS as $field => $pattern) {
@@ -281,7 +281,7 @@ final class ExplicitReportRequestService
 
     private static function isValueSequenceTerminator(string $value): bool
     {
-        return preg_match('/^(?:and|show|include|return|display|provide|generate|list|limit|where|with)$/i', $value) === 1;
+        return preg_match('/^(?:and|' . ExplicitIdentifierListService::OUTPUT_ACTIONS . '|list|limit|where|with)$/i', $value) === 1;
     }
 
     private static function outputAliases(array $analysis): array
