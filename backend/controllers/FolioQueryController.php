@@ -585,7 +585,7 @@ class FolioQueryController extends Controller
 
             if (!isset($result['sql'])) {
                 $freshResult = $this->regenerateAiBuiltNlResultAfterExhaustion(
-                    $result,
+                    $previousResult,
                     $rawQuestion,
                     $campus,
                     $generationPrompt,
@@ -612,6 +612,10 @@ class FolioQueryController extends Controller
         string $generationPrompt,
         ?int $userId = null
     ): ?array {
+        if (!$this->isAiRepairEligible($result)) {
+            return null;
+        }
+
         $evidence = is_array($result['_askEvidence'] ?? null)
             ? $result['_askEvidence']
             : [];

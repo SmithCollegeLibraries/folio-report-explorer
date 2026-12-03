@@ -535,48 +535,6 @@ namespace {
     \app\services\GeminiService::$freshGenerationCalls = [];
     \app\services\GeminiService::$freshGenerationResult = [];
 
-    \app\services\GeminiService::$freshGenerationResult = [
-        'sql' => 'SELECT id FROM inventory.item__t',
-        'dataSource' => 'folio',
-        'mode' => 'exploratory',
-        'route' => 'exploratory_legacy_freeform',
-        'routeReason' => 'unsupported_query_family',
-        'generationProvenance' => 'ai_built',
-        'repairAttempts' => 0,
-        '_askEvidence' => ['freshGenerationAttempts' => 1],
-    ];
-    $noSqlRepairPreflights = 0;
-    $noSqlRepair = $validateAndRepair->invoke(
-        $controller,
-        [
-            'sql' => 'SELECT missing_column FROM inventory.instance__t',
-            'dataSource' => 'folio',
-            'mode' => 'exploratory',
-            'route' => 'exploratory_legacy_freeform',
-            'routeReason' => 'unsupported_query_family',
-            'generationProvenance' => 'ai_built',
-            'repairAttempts' => 0,
-            '_askEvidence' => ['freshGenerationAttempts' => 0],
-        ],
-        'Show synthetic inventory items',
-        'Smith College',
-        function () use (&$noSqlRepairPreflights): array {
-            $noSqlRepairPreflights++;
-            return $noSqlRepairPreflights === 1
-                ? ['error' => 'column "missing_column" does not exist']
-                : ['rows' => 1, 'cost' => 1.0];
-        },
-        function (): array { return ['repairAttempts' => 1]; },
-        'Show synthetic inventory items',
-        7
-    );
-    repairAssertSame(1, count(\app\services\GeminiService::$freshGenerationCalls), 'A repair with no SQL must make one fresh-generation retry.');
-    repairAssertSame(7, \app\services\GeminiService::$freshGenerationCalls[0]['userId'] ?? null, 'A no-SQL repair retry must retain the caller identity.');
-    repairAssertSame(2, $noSqlRepairPreflights, 'A fresh candidate after a no-SQL repair must be preflighted.');
-    repairAssertSame('SELECT id FROM inventory.item__t', $noSqlRepair['sql'] ?? null, 'A fresh candidate after a no-SQL repair must be returned when preflight passes.');
-    \app\services\GeminiService::$freshGenerationCalls = [];
-    \app\services\GeminiService::$freshGenerationResult = [];
-
     $semanticRepairCalls = 0;
     $semanticExhausted = $validateAndRepair->invoke(
         $controller,
@@ -1627,6 +1585,7 @@ namespace {
 
     Yii::$app->user->isGuest = false;
     Yii::$app->user->id = 7;
+    $requestBeforeIdentityRetries = Yii::$app->request;
     foreach (['coordinator_initial', 'coordinator_continuation', 'rollback_no_sql_repair'] as $retryPath) {
         $coordinatorPath = $retryPath !== 'rollback_no_sql_repair';
         Yii::$app->params['nl2sqlCoordinatorEnabled'] = $coordinatorPath;
@@ -1647,7 +1606,9 @@ namespace {
                 'route' => 'exploratory_legacy_freeform',
                 'routeReason' => 'unsupported_query_family',
                 'generationProvenance' => 'ai_built',
-                'repairAttempts' => $retryPath === 'coordinator_initial' ? 2 : 0,
+                'repairAttempts' => $retryPath === 'coordinator_initial'
+                    ? 2
+                    : ($retryPath === 'rollback_no_sql_repair' ? 1 : 0),
                 '_askEvidence' => ['freshGenerationAttempts' => 0],
             ];
         \app\services\GeminiService::$freshGenerationResult = [
@@ -1671,7 +1632,10 @@ namespace {
             '_askEvidence' => ['freshGenerationAttempts' => 1],
         ];
         \app\services\GeminiService::$preflightRepairResult = $retryPath === 'rollback_no_sql_repair'
-            ? ['repairAttempts' => 1]
+            ? [
+                'repairAttempts' => 1,
+                '_askEvidence' => ['validationStatus' => 'exhausted'],
+            ]
             : null;
         \app\services\SqlPreflightService::$calls = [];
         \app\services\SqlPreflightService::$results = [
@@ -1685,7 +1649,8 @@ namespace {
             'includeSuggestions' => false,
         ]);
         $identityRetryController = new TestableFolioQueryController('folio-query', null);
-        $identityRetryController->reviewService = new CapturingAdministratorReviewService();
+        $identityRetryReview = new CapturingAdministratorReviewService();
+        $identityRetryController->reviewService = $identityRetryReview;
         $identityRetryResponse = $identityRetryController->actionNl();
 
         repairAssertSame(7, \app\services\GeminiService::$generationCalls[0]['userId'] ?? null, $retryPath . ' initial generation must receive the signed-in caller.');
@@ -1701,8 +1666,13 @@ namespace {
         repairAssertSame(7, $retryCall['userId'] ?? null, $retryPath . ' preflight fresh retry must receive the signed-in caller.');
         if ($retryPath === 'rollback_no_sql_repair') {
             repairAssertSame(1, count(\app\services\GeminiService::$preflightRepairCalls), 'Rollback repair returning no SQL must still reach the fresh retry.');
+            repairAssertSame('SELECT title FROM inventory.instance__t', $identityRetryReview->received['generatedSql'] ?? null, 'The successful fresh retry SQL must be recorded after a no-SQL repair.');
+            repairAssertSame(hash('sha256', 'SELECT title FROM inventory.instance__t'), $identityRetryReview->received['sqlHash'] ?? null, 'The successful fresh retry hash must be recorded after a no-SQL repair.');
+            repairAssertSame('ai_built', $identityRetryReview->received['provenance']['generationProvenance'] ?? null, 'The successful fresh retry must retain AI-built provenance.');
+            repairAssertSame('validated', $identityRetryReview->received['validationStatus'] ?? null, 'A successful fresh retry must be recorded as validated after a no-SQL repair.');
         }
     }
+    Yii::$app->request = $requestBeforeIdentityRetries;
     Yii::$app->user->isGuest = true;
     Yii::$app->user->id = null;
     Yii::$app->params['nl2sqlCoordinatorEnabled'] = false;

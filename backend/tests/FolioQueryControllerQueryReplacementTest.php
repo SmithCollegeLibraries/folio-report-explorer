@@ -8,16 +8,14 @@ namespace yii\httpclient {
 
     class Request
     {
-        private $content = '';
         public function setMethod($method) { return $this; }
         public function setUrl($url) { return $this; }
         public function setHeaders($headers) { return $this; }
         public function addOptions($options) { return $this; }
-        public function setContent($content) { $this->content = (string)$content; return $this; }
+        public function setContent($content) { return $this; }
 
         public function send()
         {
-            TestTransport::$requests[] = json_decode($this->content, true);
             $fixture = array_shift(TestTransport::$responses);
             if ($fixture === null) {
                 throw new \RuntimeException('No queued synthetic provider response.');
@@ -43,7 +41,6 @@ namespace yii\httpclient {
     class TestTransport
     {
         public static $responses = [];
-        public static $requests = [];
     }
 }
 
@@ -77,6 +74,7 @@ final class QueryReplacementPreflightDatabase
 {
     public $failures = 0;
     public $queries = [];
+    public $identityAfterFirstFailure;
 
     public function createCommand($sql, $params = []): QueryReplacementPreflightCommand
     {
@@ -102,6 +100,10 @@ final class QueryReplacementPreflightCommand
         $this->db->queries[] = $this->sql;
         if ($this->db->failures > 0) {
             $this->db->failures--;
+            if ($this->db->identityAfterFirstFailure !== null) {
+                Yii::$app->user->setIdentity(new QueryReplacementIdentity((int)$this->db->identityAfterFirstFailure));
+                $this->db->identityAfterFirstFailure = null;
+            }
             throw new RuntimeException('ERROR: synthetic preflight failure');
         }
         return ['QUERY PLAN' => json_encode([['Plan' => ['Plan Rows' => 1, 'Total Cost' => 1.0]]])];
@@ -395,9 +397,9 @@ Yii::$app->params['geminiModel'] = 'synthetic-test-model';
 Yii::$app->params['aiProvider'] = 'gemini';
 $preflightDb = new QueryReplacementPreflightDatabase();
 $preflightDb->failures = 1;
+$preflightDb->identityAfterFirstFailure = 99;
 Yii::$app->set('folioDb', $preflightDb);
 TestTransport::$responses = ["```sql\n{$memorySql}\n```\nSynthetic SQL.\nDATA SOURCE: folio"];
-TestTransport::$requests = [];
 Yii::$app->request->setBodyParams(['resolvedContext' => $folioScope]);
 $exhaustedReplacementController = replacementController([
     'sql' => 'SELECT initial_column FROM inventory.item__t',

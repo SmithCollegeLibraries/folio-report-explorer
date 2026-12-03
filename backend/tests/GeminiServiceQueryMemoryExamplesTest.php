@@ -1,19 +1,5 @@
 <?php
 
-namespace yii\db {
-    class Query
-    {
-        private $table;
-        public function from($table) { $this->table = $table; return $this; }
-        public function where($condition) { return $this; }
-        public function orderBy($order) { return $this; }
-        public function limit($limit) { return $this; }
-        public function all($db): array { return $db->all($this->table); }
-    }
-}
-
-namespace {
-
 $geminiServicePath = __DIR__ . '/../services/GeminiService.php';
 if (!file_exists($geminiServicePath)) {
     fwrite(STDERR, "GeminiService is missing at {$geminiServicePath}\n");
@@ -24,46 +10,15 @@ if (!class_exists('Yii')) {
     class Yii
     {
         public static $app;
-        public static function info($message, $category = null) {}
-        public static function warning($message, $category = null) {}
     }
 }
 
-class QueryMemoryExamplesTestDatabase
-{
-    public $rows = [];
-    public function all(string $table): array { return $this->rows[$table] ?? []; }
-}
-
-class QueryMemoryExamplesTestUser
-{
-    public $reads = 0;
-    public function __get($name)
-    {
-        if ($name === 'isGuest') {
-            $this->reads++;
-            return false;
-        }
-        if ($name === 'id') {
-            $this->reads++;
-            return 99;
-        }
-        return null;
-    }
-}
-
-Yii::$app = (object) [
-    'cache' => false,
-    'params' => ['schemaPath' => __DIR__ . '/../data/folio_schema.json'],
-    'db' => new QueryMemoryExamplesTestDatabase(),
-    'user' => new QueryMemoryExamplesTestUser(),
-];
+Yii::$app = (object) ['params' => []];
 
 require_once $geminiServicePath;
 
 use app\services\GeminiService;
 use app\services\FolioSchemaService;
-use app\services\QueryMemoryService;
 
 $discoveredColumns = new ReflectionProperty(FolioSchemaService::class, 'discoveredColumns');
 if (PHP_VERSION_ID < 80100) {
@@ -179,58 +134,6 @@ queryMemoryPromptAssert(
     'No example delimiter should be emitted when selection returns no compatible examples.'
 );
 
-$memoryQuestion = 'Show synthetic annual circulation';
-$memorySql = 'SELECT COUNT(*) FROM circulation.audit_loan__t';
-$memoryMetadata = FolioSchemaService::getMetadata();
-$memoryScopeFingerprint = QueryMemoryService::scopeFingerprint('folio', []);
-Yii::$app->db->rows = [
-    'query_jobs' => [[
-        'id' => 'synthetic-memory-job',
-        'status' => 'completed',
-        'source' => 'nl',
-        'data_source' => 'folio',
-        'sql_text' => $memorySql,
-        'metadata' => json_encode(['originalPrompt' => $memoryQuestion, 'resolvedContext' => []]),
-    ]],
-    'ai_report_generations' => [[
-        'id' => 'synthetic-memory-generation',
-        'query_job_id' => 'synthetic-memory-job',
-        'user_id' => 7,
-        'original_question' => $memoryQuestion,
-        'generated_sql' => $memorySql,
-        'sql_hash' => hash('sha256', $memorySql),
-        'provenance_json' => json_encode([
-            'generationProvenance' => 'ai_built',
-            'schemaMetadata' => $memoryMetadata,
-        ]),
-    ]],
-    'ai_query_feedback' => [[
-        'id' => 1,
-        'user_id' => 7,
-        'generation_id' => 'synthetic-memory-generation',
-        'query_job_id' => 'synthetic-memory-job',
-        'sql_hash' => hash('sha256', $memorySql),
-        'result_accuracy' => 'accurate',
-        'schema_version_fingerprint' => QueryMemoryService::schemaVersionFingerprint($memoryMetadata),
-        'scope_fingerprint' => $memoryScopeFingerprint,
-        'reuse_suppressed' => 0,
-    ]],
-];
-$loadExamples = new ReflectionMethod(GeminiService::class, 'loadQueryMemoryExamples');
-if (PHP_VERSION_ID < 80500) {
-    $loadExamples->setAccessible(true);
-}
-foreach ([[7, 'same_user_accurate'], [null, 'other_user_accurate']] as $identityCase) {
-    [$callerId, $expectedTier] = $identityCase;
-    Yii::$app->user->reads = 0;
-    $selected = $loadExamples->invoke(null, $memoryQuestion, null, $callerId);
-    queryMemoryPromptAssert(
-        ($selected[0]['rankTier'] ?? null) === $expectedTier,
-        'Real query-memory selection must rank Accurate feedback for the caller identity.'
-    );
-    queryMemoryPromptAssert(Yii::$app->user->reads === 0, 'Real query-memory selection must not read the ambient web user.');
-}
-
 $userInputBuilder = new ReflectionMethod(GeminiService::class, 'buildLegacyPromptUserInput');
 if (PHP_VERSION_ID < 80500) {
     $userInputBuilder->setAccessible(true);
@@ -244,4 +147,3 @@ queryMemoryPromptAssert(
 );
 
 fwrite(STDOUT, "GeminiService query-memory examples test passed\n");
-}

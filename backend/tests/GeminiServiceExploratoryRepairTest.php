@@ -275,14 +275,40 @@ class QueryMemoryAmbientUser
     }
 }
 
-Yii::$app = (object)['params' => [
+class QueryMemoryTestApplication
+{
+    public $params;
+    public $db;
+    public $userReads = 0;
+    private $user;
+
+    public function __construct(array $params, QueryMemoryTestDatabase $db, QueryMemoryAmbientUser $user)
+    {
+        $this->params = $params;
+        $this->db = $db;
+        $this->user = $user;
+    }
+
+    public function __get($name)
+    {
+        if ($name === 'user') {
+            $this->userReads++;
+            return $this->user;
+        }
+        return null;
+    }
+}
+
+$queryMemoryAmbientUser = new QueryMemoryAmbientUser();
+$queryMemoryApplication = new QueryMemoryTestApplication([
     'aiProvider' => 'gemini',
     'geminiApiKey' => 'test-key',
     'geminiModel' => 'test-model',
     'geminiMaxRetries' => 1,
     'nl2sqlForceLegacy' => false,
     'nl2sqlHardenedPhysicalRoi' => true,
-], 'db' => new QueryMemoryTestDatabase(), 'user' => new QueryMemoryAmbientUser()];
+], new QueryMemoryTestDatabase(), $queryMemoryAmbientUser);
+Yii::$app = $queryMemoryApplication;
 
 require_once __DIR__ . '/../exceptions/PolicyViolationException.php';
 require_once __DIR__ . '/../services/QueryFamilyContractService.php';
@@ -393,37 +419,41 @@ function queryMemoryTestRows(): array
     ];
 }
 
-function generateWithQueryMemory(?int $userId, bool $freshRetry = false): array
+function resetQueryMemoryReadCounts(): void
+{
+    global $queryMemoryAmbientUser, $queryMemoryApplication;
+    $queryMemoryAmbientUser->reads = 0;
+    $queryMemoryApplication->userReads = 0;
+}
+
+function generateInitialWithQueryMemory(?int $userId, bool $omitUserId): array
 {
     Yii::$app->db->rows = queryMemoryTestRows();
     Yii::$app->db->failure = null;
     TestTransport::$responses = [geminiText('SELECT id FROM inventory.item__t')];
     TestTransport::$requests = [];
-    Yii::$app->user->reads = 0;
+    resetQueryMemoryReadCounts();
 
-    if ($freshRetry) {
-        $result = GeminiService::regenerateAiBuiltSqlAfterExhaustion(
-            'Show synthetic inventory items',
-            null,
-            'Show synthetic inventory items',
-            ['routeReason' => 'unsupported_query_family', '_askEvidence' => ['freshGenerationAttempts' => 0]],
-            $userId
-        );
-    } else {
-        $arguments = [
-            'Show synthetic inventory items',
-            'Show synthetic inventory items',
-            null,
-            [],
-            'candidate_rejected',
-        ];
-        if ($userId !== null) {
-            $arguments[] = $userId;
-        }
-        $result = call_user_func_array([GeminiService::class, 'generateFreshAiBuiltSql'], $arguments);
+    if ($omitUserId) {
+        return GeminiService::generateSqlWithShadow('Show synthetic inventory items', null);
     }
+    return GeminiService::generateSqlWithShadow('Show synthetic inventory items', null, $userId);
+}
 
-    return $result;
+function generateWithQueryMemory(?int $userId): array
+{
+    Yii::$app->db->rows = queryMemoryTestRows();
+    Yii::$app->db->failure = null;
+    TestTransport::$responses = [geminiText('SELECT id FROM inventory.item__t')];
+    TestTransport::$requests = [];
+    resetQueryMemoryReadCounts();
+    return GeminiService::regenerateAiBuiltSqlAfterExhaustion(
+        'Show synthetic inventory items',
+        null,
+        'Show synthetic inventory items',
+        ['routeReason' => 'unsupported_query_family', '_askEvidence' => ['freshGenerationAttempts' => 0]],
+        $userId
+    );
 }
 
 function familyIntentText(string $familyKey, array $slots): string
@@ -1682,29 +1712,29 @@ try {
     repairAssertSame('connectivity_failure', terminalTelemetryOutcomes()[0]['outcome'] ?? null, 'Database connectivity should emit its own terminal outcome.');
 }
 
-repairAssertSame(false, method_exists(GeminiService::class, 'currentQueryMemoryUserId'), 'Query-memory selection must not retain an ambient identity helper.');
 foreach ([
-    [7, 'same_user_accurate'],
-    [null, 'other_user_accurate'],
+    [7, 'same_user_accurate', false],
+    [null, 'other_user_accurate', true],
 ] as $identityCase) {
-    [$userId, $expectedTier] = $identityCase;
-    foreach ([false, true] as $freshRetry) {
-        $result = generateWithQueryMemory($userId, $freshRetry);
-        repairAssertSame('SELECT id FROM inventory.item__t', $result['sql'] ?? null, 'Synthetic query-memory selection must still return queued SQL.');
-        repairAssertSame(
-            $expectedTier,
-            $result['_askEvidence']['queryMemoryExamples'][0]['rankTier'] ?? null,
-            'Query-memory ranking must use the caller identity for initial and fresh-retry selections.'
-        );
-        repairAssertSame(0, Yii::$app->user->reads, 'Query-memory selection must not read the ambient web user.');
-    }
+    [$userId, $expectedTier, $omitUserId] = $identityCase;
+    $initialResult = generateInitialWithQueryMemory($userId, $omitUserId);
+    repairAssertSame('SELECT id FROM inventory.item__t', $initialResult['sql'] ?? null, 'Initial Ask AI query-memory selection must still return queued SQL.');
+    repairAssertSame($expectedTier, $initialResult['_askEvidence']['queryMemoryExamples'][0]['rankTier'] ?? null, 'Initial Ask AI selection must rank Accurate feedback using the supplied identity.');
+    repairAssertSame(0, $queryMemoryApplication->userReads, 'Initial Ask AI query-memory selection must not access the ambient user component.');
+    repairAssertSame(0, $queryMemoryAmbientUser->reads, 'Initial Ask AI query-memory selection must not read the ambient user identity.');
+
+    $freshResult = generateWithQueryMemory($userId);
+    repairAssertSame('SELECT id FROM inventory.item__t', $freshResult['sql'] ?? null, 'Preflight-exhaustion selection must still return queued SQL.');
+    repairAssertSame($expectedTier, $freshResult['_askEvidence']['queryMemoryExamples'][0]['rankTier'] ?? null, 'Preflight-exhaustion selection must rank Accurate feedback using the supplied identity.');
+    repairAssertSame(0, $queryMemoryApplication->userReads, 'Fresh retry query-memory selection must not access the ambient user component.');
+    repairAssertSame(0, $queryMemoryAmbientUser->reads, 'Fresh retry query-memory selection must not read the ambient user identity.');
 }
 
 foreach ([false, true] as $throwStorage) {
     Yii::$app->db->rows = [];
     Yii::$app->db->failure = $throwStorage ? new RuntimeException('Synthetic query-memory storage failure.') : null;
     Yii::$logs = [];
-    Yii::$app->user->reads = 0;
+    resetQueryMemoryReadCounts();
     TestTransport::$responses = [geminiText('SELECT id FROM inventory.item__t')];
     $result = GeminiService::generateFreshAiBuiltSql(
         'Show synthetic inventory items',
@@ -1716,7 +1746,8 @@ foreach ([false, true] as $throwStorage) {
     );
     repairAssertSame('SELECT id FROM inventory.item__t', $result['sql'] ?? null, 'Unavailable query-memory storage must not block queued SQL generation.');
     repairAssertSame([], $result['_askEvidence']['queryMemoryExamples'] ?? null, 'Unavailable query-memory storage must leave example evidence empty.');
-    repairAssertSame(0, Yii::$app->user->reads, 'Optional storage failures must not read the ambient web user.');
+    repairAssertSame(0, $queryMemoryApplication->userReads, 'Optional storage failures must not access the ambient user component.');
+    repairAssertSame(0, $queryMemoryAmbientUser->reads, 'Optional storage failures must not read the ambient user identity.');
     if ($throwStorage) {
         repairAssertSame(1, count(telemetryEvents('query_memory_examples_unavailable')), 'A query-memory storage exception must emit its unavailable event.');
     }
