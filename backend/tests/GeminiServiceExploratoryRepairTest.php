@@ -64,6 +64,23 @@ namespace yii\httpclient {
     }
 }
 
+namespace yii\db {
+    class Query
+    {
+        private $table;
+
+        public function from($table) { $this->table = $table; return $this; }
+        public function where($condition) { return $this; }
+        public function orderBy($order) { return $this; }
+        public function limit($limit) { return $this; }
+
+        public function all($db): array
+        {
+            return $db->all($this->table);
+        }
+    }
+}
+
 namespace app\services {
     class ReferenceResolverService
     {
@@ -122,6 +139,8 @@ namespace app\services {
         }
 
         public static function getMetadata(): array { return ['scraped_at' => 'test']; }
+        public static function containsRetiredLocalTableReference(string $text): bool { return false; }
+        public static function maskExampleSqlIdentifiers(string $sql): string { return $sql; }
         public static function getTableNames(): array
         {
             return [
@@ -224,6 +243,38 @@ class Yii
     public static function warning($message, $category = null) { self::$logs[] = ['level' => 'warning', 'message' => $message, 'category' => $category]; }
 }
 
+class QueryMemoryTestDatabase
+{
+    public $rows = [];
+    public $failure;
+
+    public function all(string $table): array
+    {
+        if ($this->failure instanceof Throwable) {
+            throw $this->failure;
+        }
+        return $this->rows[$table] ?? [];
+    }
+}
+
+class QueryMemoryAmbientUser
+{
+    public $reads = 0;
+
+    public function __get($name)
+    {
+        if ($name === 'isGuest') {
+            $this->reads++;
+            return false;
+        }
+        if ($name === 'id') {
+            $this->reads++;
+            return 99;
+        }
+        return null;
+    }
+}
+
 Yii::$app = (object)['params' => [
     'aiProvider' => 'gemini',
     'geminiApiKey' => 'test-key',
@@ -231,7 +282,7 @@ Yii::$app = (object)['params' => [
     'geminiMaxRetries' => 1,
     'nl2sqlForceLegacy' => false,
     'nl2sqlHardenedPhysicalRoi' => true,
-]];
+], 'db' => new QueryMemoryTestDatabase(), 'user' => new QueryMemoryAmbientUser()];
 
 require_once __DIR__ . '/../exceptions/PolicyViolationException.php';
 require_once __DIR__ . '/../services/QueryFamilyContractService.php';
@@ -241,6 +292,7 @@ require_once __DIR__ . '/../services/GeminiService.php';
 use app\exceptions\PolicyViolationException;
 use app\exceptions\ExploratorySqlValidationException;
 use app\services\GeminiService;
+use app\services\QueryMemoryService;
 use app\services\SqlBuilderService;
 use yii\httpclient\TestTransport;
 
@@ -295,6 +347,83 @@ function telemetryEvents(string $event): array
 function geminiText(string $sql, string $explanation = 'Candidate query.'): string
 {
     return "```sql\n{$sql}\n```\n{$explanation}\nDATA SOURCE: folio";
+}
+
+function queryMemoryTestRows(): array
+{
+    $sql = 'SELECT id FROM inventory.item__t';
+    $schemaMetadata = ['scraped_at' => 'test'];
+    $scopeFingerprint = QueryMemoryService::scopeFingerprint('folio', []);
+    return [
+        'query_jobs' => [[
+            'id' => 'memory-job-1',
+            'status' => 'completed',
+            'source' => 'nl',
+            'data_source' => 'folio',
+            'sql_text' => $sql,
+            'metadata' => json_encode([
+                'originalPrompt' => 'Show synthetic inventory items',
+                'resolvedContext' => [],
+            ]),
+        ]],
+        'ai_report_generations' => [[
+            'id' => 'memory-generation-1',
+            'query_job_id' => 'memory-job-1',
+            'user_id' => 7,
+            'original_question' => 'Show synthetic inventory items',
+            'generated_sql' => $sql,
+            'sql_hash' => hash('sha256', $sql),
+            'provenance_json' => json_encode([
+                'generationProvenance' => 'ai_built',
+                'schemaMetadata' => $schemaMetadata,
+            ]),
+        ]],
+        'ai_query_feedback' => [[
+            'id' => 1,
+            'user_id' => 7,
+            'generation_id' => 'memory-generation-1',
+            'query_job_id' => 'memory-job-1',
+            'sql_hash' => hash('sha256', $sql),
+            'result_accuracy' => 'accurate',
+            'data_source' => 'folio',
+            'schema_version_fingerprint' => QueryMemoryService::schemaVersionFingerprint($schemaMetadata),
+            'scope_fingerprint' => $scopeFingerprint,
+            'reuse_suppressed' => 0,
+        ]],
+    ];
+}
+
+function generateWithQueryMemory(?int $userId, bool $freshRetry = false): array
+{
+    Yii::$app->db->rows = queryMemoryTestRows();
+    Yii::$app->db->failure = null;
+    TestTransport::$responses = [geminiText('SELECT id FROM inventory.item__t')];
+    TestTransport::$requests = [];
+    Yii::$app->user->reads = 0;
+
+    if ($freshRetry) {
+        $result = GeminiService::regenerateAiBuiltSqlAfterExhaustion(
+            'Show synthetic inventory items',
+            null,
+            'Show synthetic inventory items',
+            ['routeReason' => 'unsupported_query_family', '_askEvidence' => ['freshGenerationAttempts' => 0]],
+            $userId
+        );
+    } else {
+        $arguments = [
+            'Show synthetic inventory items',
+            'Show synthetic inventory items',
+            null,
+            [],
+            'candidate_rejected',
+        ];
+        if ($userId !== null) {
+            $arguments[] = $userId;
+        }
+        $result = call_user_func_array([GeminiService::class, 'generateFreshAiBuiltSql'], $arguments);
+    }
+
+    return $result;
 }
 
 function familyIntentText(string $familyKey, array $slots): string
@@ -1551,6 +1680,46 @@ try {
 } catch (\RuntimeException $exception) {
     repairAssertContains('08006', $exception->getMessage(), 'Connectivity failures should propagate to infrastructure handling.');
     repairAssertSame('connectivity_failure', terminalTelemetryOutcomes()[0]['outcome'] ?? null, 'Database connectivity should emit its own terminal outcome.');
+}
+
+repairAssertSame(false, method_exists(GeminiService::class, 'currentQueryMemoryUserId'), 'Query-memory selection must not retain an ambient identity helper.');
+foreach ([
+    [7, 'same_user_accurate'],
+    [null, 'other_user_accurate'],
+] as $identityCase) {
+    [$userId, $expectedTier] = $identityCase;
+    foreach ([false, true] as $freshRetry) {
+        $result = generateWithQueryMemory($userId, $freshRetry);
+        repairAssertSame('SELECT id FROM inventory.item__t', $result['sql'] ?? null, 'Synthetic query-memory selection must still return queued SQL.');
+        repairAssertSame(
+            $expectedTier,
+            $result['_askEvidence']['queryMemoryExamples'][0]['rankTier'] ?? null,
+            'Query-memory ranking must use the caller identity for initial and fresh-retry selections.'
+        );
+        repairAssertSame(0, Yii::$app->user->reads, 'Query-memory selection must not read the ambient web user.');
+    }
+}
+
+foreach ([false, true] as $throwStorage) {
+    Yii::$app->db->rows = [];
+    Yii::$app->db->failure = $throwStorage ? new RuntimeException('Synthetic query-memory storage failure.') : null;
+    Yii::$logs = [];
+    Yii::$app->user->reads = 0;
+    TestTransport::$responses = [geminiText('SELECT id FROM inventory.item__t')];
+    $result = GeminiService::generateFreshAiBuiltSql(
+        'Show synthetic inventory items',
+        'Show synthetic inventory items',
+        null,
+        [],
+        'candidate_rejected',
+        7
+    );
+    repairAssertSame('SELECT id FROM inventory.item__t', $result['sql'] ?? null, 'Unavailable query-memory storage must not block queued SQL generation.');
+    repairAssertSame([], $result['_askEvidence']['queryMemoryExamples'] ?? null, 'Unavailable query-memory storage must leave example evidence empty.');
+    repairAssertSame(0, Yii::$app->user->reads, 'Optional storage failures must not read the ambient web user.');
+    if ($throwStorage) {
+        repairAssertSame(1, count(telemetryEvents('query_memory_examples_unavailable')), 'A query-memory storage exception must emit its unavailable event.');
+    }
 }
 
 TestTransport::$responses = [];

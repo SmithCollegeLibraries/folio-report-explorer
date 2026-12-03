@@ -2252,7 +2252,7 @@ GUIDANCE;
             return QueryMemoryService::selectAiExamplesFromStorage([
                 'question' => $question,
                 'dataSource' => 'folio',
-                'userId' => $userId ?? self::currentQueryMemoryUserId(),
+                'userId' => $userId,
                 'authorizedScope' => $authorizedScope,
             ]);
         } catch (\Throwable $exception) {
@@ -2262,19 +2262,6 @@ GUIDANCE;
             ], true);
             return [];
         }
-    }
-
-    private static function currentQueryMemoryUserId(): ?int
-    {
-        try {
-            $user = Yii::$app->user ?? null;
-            if ($user !== null && empty($user->isGuest) && $user->id !== null) {
-                return (int)$user->id;
-            }
-        } catch (\Throwable $exception) {
-            // Anonymous/test contexts simply receive no same-user ranking boost.
-        }
-        return null;
     }
 
     /** Strip example prompt/SQL before evidence persistence or telemetry. */
@@ -6767,7 +6754,8 @@ PROMPT;
         string $originalQuestion,
         $campus,
         string $generationPrompt,
-        array $currentResult
+        array $currentResult,
+        ?int $userId = null
     ): array {
         $currentEvidence = is_array($currentResult['_askEvidence'] ?? null)
             ? $currentResult['_askEvidence']
@@ -6793,7 +6781,7 @@ PROMPT;
         $queryMemoryExamples = self::loadQueryMemoryExamples(
             $originalQuestion,
             is_string($campus) ? $campus : null,
-            null
+            $userId
         );
         $freshResult = self::generateExploratorySqlResponse(
             $generationPrompt,

@@ -1,5 +1,54 @@
 <?php
 
+namespace yii\httpclient {
+    class Client
+    {
+        public function createRequest() { return new Request(); }
+    }
+
+    class Request
+    {
+        private $content = '';
+        public function setMethod($method) { return $this; }
+        public function setUrl($url) { return $this; }
+        public function setHeaders($headers) { return $this; }
+        public function addOptions($options) { return $this; }
+        public function setContent($content) { $this->content = (string)$content; return $this; }
+
+        public function send()
+        {
+            TestTransport::$requests[] = json_decode($this->content, true);
+            $fixture = array_shift(TestTransport::$responses);
+            if ($fixture === null) {
+                throw new \RuntimeException('No queued synthetic provider response.');
+            }
+            return new Response($fixture);
+        }
+    }
+
+    class Response
+    {
+        public $isOk = true;
+        public $statusCode = 200;
+        public $content;
+        public function __construct($text)
+        {
+            $this->content = json_encode(['candidates' => [[
+                'finishReason' => 'STOP',
+                'content' => ['parts' => [['text' => (string)$text]]],
+            ]]]);
+        }
+    }
+
+    class TestTransport
+    {
+        public static $responses = [];
+        public static $requests = [];
+    }
+}
+
+namespace {
+
 defined('YII_ENV') or define('YII_ENV', 'test');
 defined('YII_DEBUG') or define('YII_DEBUG', true);
 error_reporting(E_ALL & ~E_DEPRECATED & ~E_USER_DEPRECATED);
@@ -11,6 +60,7 @@ use app\controllers\FolioQueryController;
 use app\services\QueryMemoryService;
 use yii\web\Application;
 use yii\web\IdentityInterface;
+use yii\httpclient\TestTransport;
 
 final class QueryReplacementIdentity implements IdentityInterface
 {
@@ -21,6 +71,41 @@ final class QueryReplacementIdentity implements IdentityInterface
     public function getId() { return $this->id; }
     public function getAuthKey() { return null; }
     public function validateAuthKey($authKey) { return false; }
+}
+
+final class QueryReplacementPreflightDatabase
+{
+    public $failures = 0;
+    public $queries = [];
+
+    public function createCommand($sql, $params = []): QueryReplacementPreflightCommand
+    {
+        return new QueryReplacementPreflightCommand($this, (string)$sql);
+    }
+}
+
+final class QueryReplacementPreflightCommand
+{
+    private $db;
+    private $sql;
+
+    public function __construct(QueryReplacementPreflightDatabase $db, string $sql)
+    {
+        $this->db = $db;
+        $this->sql = $sql;
+    }
+
+    public function execute(): int { return 1; }
+
+    public function queryOne(): array
+    {
+        $this->db->queries[] = $this->sql;
+        if ($this->db->failures > 0) {
+            $this->db->failures--;
+            throw new RuntimeException('ERROR: synthetic preflight failure');
+        }
+        return ['QUERY PLAN' => json_encode([['Plan' => ['Plan Rows' => 1, 'Total Cost' => 1.0]]])];
+    }
 }
 
 final class QueryReplacementReviewRecorder
@@ -65,19 +150,22 @@ new Application([
         'db' => ['class' => yii\db\Connection::class, 'dsn' => 'sqlite::memory:'],
         'request' => ['cookieValidationKey' => 'query-replacement-test'],
         'user' => ['identityClass' => QueryReplacementIdentity::class, 'enableSession' => false],
+        'cache' => null,
     ],
     'params' => [
         'maxQueryRows' => 100,
         'queryTimeoutMs' => 1800000,
+        'schemaPath' => dirname(__DIR__) . '/data/folio_schema.json',
+        'derivedPath' => dirname(__DIR__) . '/data/folio_derived_tables.json',
     ],
 ]);
 Yii::$app->errorHandler->unregister();
 Yii::$app->user->setIdentity(new QueryReplacementIdentity(17));
 
 $db = Yii::$app->db;
-$db->createCommand('CREATE TABLE query_jobs (id VARCHAR(36) PRIMARY KEY, user_id INTEGER, status VARCHAR(20), source VARCHAR(20), data_source VARCHAR(20), sql_text TEXT, sql_hash VARCHAR(64), metadata TEXT)')->execute();
-$db->createCommand('CREATE TABLE ai_report_generations (id VARCHAR(36) PRIMARY KEY, query_job_id VARCHAR(36), user_id INTEGER, original_question TEXT, generated_sql TEXT, sql_hash VARCHAR(64), provenance_json TEXT)')->execute();
-$db->createCommand('CREATE TABLE ai_query_feedback (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, generation_id VARCHAR(36), query_job_id VARCHAR(36), generated_sql TEXT, sql_hash VARCHAR(64), result_accuracy VARCHAR(20), feedback_note TEXT, data_source VARCHAR(20), scope_fingerprint VARCHAR(64), reuse_suppressed INTEGER, replacement_generation_id VARCHAR(36))')->execute();
+$db->createCommand('CREATE TABLE query_jobs (id VARCHAR(36) PRIMARY KEY, user_id INTEGER, status VARCHAR(20), source VARCHAR(20), data_source VARCHAR(20), sql_text TEXT, sql_hash VARCHAR(64), metadata TEXT, params TEXT, completed_at DATETIME, created_at DATETIME)')->execute();
+$db->createCommand('CREATE TABLE ai_report_generations (id VARCHAR(36) PRIMARY KEY, query_job_id VARCHAR(36), user_id INTEGER, original_question TEXT, generated_sql TEXT, sql_hash VARCHAR(64), provenance_json TEXT, created_at DATETIME)')->execute();
+$db->createCommand('CREATE TABLE ai_query_feedback (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, generation_id VARCHAR(36), query_job_id VARCHAR(36), generated_sql TEXT, sql_hash VARCHAR(64), result_accuracy VARCHAR(20), feedback_note TEXT, data_source VARCHAR(20), scope_fingerprint VARCHAR(64), direct_reuse_schema_fingerprint VARCHAR(64), schema_version_fingerprint VARCHAR(64), reuse_suppressed INTEGER, replacement_generation_id VARCHAR(36), created_at DATETIME)')->execute();
 
 function replacementAssert($condition, string $message): void
 {
@@ -224,4 +312,117 @@ $notInaccurate = replacementController(['sql' => $differentSql, 'dataSource' => 
     ->actionQueryFeedbackReplacement($accurateId);
 replacementAssert(Yii::$app->response->statusCode === 409 && isset($notInaccurate['error']), 'Only Inaccurate suppressed feedback may request replacement SQL.');
 
+$replacementQuestion = 'Show synthetic inventory items at Smith College';
+$memorySql = 'SELECT id FROM inventory.item__t';
+$schemaMetadata = \app\services\FolioSchemaService::getMetadata();
+$folioScope = ['campus' => 'Smith College'];
+$folioScopeFingerprint = QueryMemoryService::scopeFingerprint('folio', $folioScope);
+$memoryVersionFingerprint = QueryMemoryService::schemaVersionFingerprint($schemaMetadata);
+$db->createCommand()->insert('query_jobs', [
+    'id' => 'job-memory-owner-17',
+    'user_id' => 17,
+    'status' => 'completed',
+    'source' => 'nl',
+    'data_source' => 'folio',
+    'sql_text' => $memorySql,
+    'sql_hash' => hash('sha256', $memorySql),
+    'metadata' => json_encode(['originalPrompt' => $replacementQuestion, 'resolvedContext' => $folioScope]),
+])->execute();
+$db->createCommand()->insert('ai_report_generations', [
+    'id' => 'generation-memory-owner-17',
+    'query_job_id' => 'job-memory-owner-17',
+    'user_id' => 17,
+    'original_question' => $replacementQuestion,
+    'generated_sql' => $memorySql,
+    'sql_hash' => hash('sha256', $memorySql),
+    'provenance_json' => json_encode([
+        'generationProvenance' => 'ai_built',
+        'schemaMetadata' => $schemaMetadata,
+    ]),
+])->execute();
+$db->createCommand()->insert('ai_query_feedback', [
+    'user_id' => 17,
+    'generation_id' => 'generation-memory-owner-17',
+    'query_job_id' => 'job-memory-owner-17',
+    'generated_sql' => $memorySql,
+    'sql_hash' => hash('sha256', $memorySql),
+    'result_accuracy' => 'accurate',
+    'data_source' => 'folio',
+    'scope_fingerprint' => $folioScopeFingerprint,
+    'schema_version_fingerprint' => $memoryVersionFingerprint,
+    'reuse_suppressed' => 0,
+])->execute();
+
+$folioRejectedSql = 'SELECT rejected_column FROM inventory.item__t';
+$db->createCommand()->insert('query_jobs', [
+    'id' => 'job-folio-rejected',
+    'user_id' => 17,
+    'status' => 'completed',
+    'source' => 'nl',
+    'data_source' => 'folio',
+    'sql_text' => $folioRejectedSql,
+    'sql_hash' => hash('sha256', $folioRejectedSql),
+    'metadata' => json_encode(['originalPrompt' => $replacementQuestion, 'resolvedContext' => $folioScope]),
+])->execute();
+$db->createCommand()->insert('ai_report_generations', [
+    'id' => 'generation-folio-rejected',
+    'query_job_id' => 'job-folio-rejected',
+    'user_id' => 17,
+    'original_question' => $replacementQuestion,
+    'generated_sql' => $folioRejectedSql,
+    'sql_hash' => hash('sha256', $folioRejectedSql),
+    'provenance_json' => json_encode([
+        'generationProvenance' => 'ai_built',
+        'schemaMetadata' => $schemaMetadata,
+    ]),
+])->execute();
+$db->createCommand()->insert('ai_query_feedback', [
+    'user_id' => 17,
+    'generation_id' => 'generation-folio-rejected',
+    'query_job_id' => 'job-folio-rejected',
+    'generated_sql' => $folioRejectedSql,
+    'sql_hash' => hash('sha256', $folioRejectedSql),
+    'result_accuracy' => 'inaccurate',
+    'feedback_note' => 'Synthetic rejected replacement fixture.',
+    'data_source' => 'folio',
+    'scope_fingerprint' => $folioScopeFingerprint,
+    'reuse_suppressed' => 1,
+])->execute();
+$folioFeedbackId = (int)$db->getLastInsertID();
+
+Yii::$app->params['geminiApiKey'] = 'synthetic-test-key';
+Yii::$app->params['geminiModel'] = 'synthetic-test-model';
+Yii::$app->params['aiProvider'] = 'gemini';
+$preflightDb = new QueryReplacementPreflightDatabase();
+$preflightDb->failures = 1;
+Yii::$app->set('folioDb', $preflightDb);
+TestTransport::$responses = ["```sql\n{$memorySql}\n```\nSynthetic SQL.\nDATA SOURCE: folio"];
+TestTransport::$requests = [];
+Yii::$app->request->setBodyParams(['resolvedContext' => $folioScope]);
+$exhaustedReplacementController = replacementController([
+    'sql' => 'SELECT initial_column FROM inventory.item__t',
+    'dataSource' => 'folio',
+    'mode' => 'exploratory',
+    'route' => 'exploratory_legacy_freeform',
+    'routeReason' => 'feedback_replacement',
+    'generationProvenance' => 'ai_built',
+    'repairAttempts' => 2,
+    '_askEvidence' => ['freshGenerationAttempts' => 0],
+]);
+$exhaustedReplacement = $exhaustedReplacementController->actionQueryFeedbackReplacement($folioFeedbackId);
+replacementAssert(($exhaustedReplacement['sql'] ?? null) === $memorySql, 'A replacement exhausted in preflight must run one fresh retry and return its queued SQL.');
+replacementAssert(($exhaustedReplacementController->captured['userId'] ?? null) === 17, 'The replacement candidate must use the feedback owner identity.');
+replacementAssert(count($preflightDb->queries) === 2, 'Replacement preflight must check the rejected candidate and its fresh retry.');
+replacementAssert(
+    ($exhaustedReplacementController->reviewRecorder->records[0]['confidenceEvidence']['queryMemoryExamples'][0]['rankTier'] ?? null) === 'same_user_accurate',
+    'The replacement fresh retry must select query-memory examples using the feedback owner identity.'
+);
+replacementAssert(($exhaustedReplacement['parentGenerationId'] ?? null) === 'generation-folio-rejected', 'Preflight-exhausted replacement must retain its rejected-generation lineage.');
+$storedFolioReplacementGeneration = $db->createCommand(
+    'SELECT replacement_generation_id FROM ai_query_feedback WHERE id = :id',
+    [':id' => $folioFeedbackId]
+)->queryScalar();
+replacementAssert($storedFolioReplacementGeneration === ($exhaustedReplacement['generationId'] ?? null), 'A successful fresh retry must retain replacement ownership and lineage storage.');
+
 echo "FolioQueryController query replacement test passed\n";
+}

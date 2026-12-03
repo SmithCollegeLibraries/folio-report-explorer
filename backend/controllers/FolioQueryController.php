@@ -392,7 +392,8 @@ class FolioQueryController extends Controller
         $campus,
         ?callable $preflight = null,
         ?callable $repair = null,
-        ?string $generationPrompt = null
+        ?string $generationPrompt = null,
+        ?int $userId = null
     ): array {
         $generationPrompt = $generationPrompt === null ? $rawQuestion : $generationPrompt;
         if (isset($result['sql']) || array_key_exists('repairAttempts', $result)) {
@@ -522,7 +523,8 @@ class FolioQueryController extends Controller
                     $result,
                     $rawQuestion,
                     $campus,
-                    $generationPrompt
+                    $generationPrompt,
+                    $userId
                 );
                 if ($freshResult !== null) {
                     if (!isset($freshResult['sql'])) {
@@ -586,7 +588,8 @@ class FolioQueryController extends Controller
                     $result,
                     $rawQuestion,
                     $campus,
-                    $generationPrompt
+                    $generationPrompt,
+                    $userId
                 );
                 if ($freshResult !== null) {
                     if (!isset($freshResult['sql'])) {
@@ -606,11 +609,9 @@ class FolioQueryController extends Controller
         array $result,
         string $rawQuestion,
         $campus,
-        string $generationPrompt
+        string $generationPrompt,
+        ?int $userId = null
     ): ?array {
-        if (!$this->isAiRepairEligible($result)) {
-            return null;
-        }
         $evidence = is_array($result['_askEvidence'] ?? null)
             ? $result['_askEvidence']
             : [];
@@ -622,7 +623,8 @@ class FolioQueryController extends Controller
             $rawQuestion,
             $campus,
             $generationPrompt,
-            $result
+            $result,
+            $userId
         );
         return $freshResult === [] ? null : $freshResult;
     }
@@ -2260,7 +2262,8 @@ class FolioQueryController extends Controller
                                 $campus ?: null,
                                 null,
                                 null,
-                                $generationPrompt
+                                $generationPrompt,
+                                $userId
                             );
                             return $this->coordinatorOutcomeFromResult($result);
                         } catch (\Throwable $exception) {
@@ -2303,7 +2306,8 @@ class FolioQueryController extends Controller
                                 $campus ?: null,
                                 null,
                                 null,
-                                $generationPrompt
+                                $generationPrompt,
+                                $userId
                             );
                             return $this->coordinatorOutcomeFromResult($result);
                         } catch (\Throwable $exception) {
@@ -2339,7 +2343,8 @@ class FolioQueryController extends Controller
                     $campus ?: null,
                     null,
                     null,
-                    $generationPrompt
+                    $generationPrompt,
+                    $userId
                 );
             }
 
@@ -3592,7 +3597,8 @@ class FolioQueryController extends Controller
                             $campus,
                             null,
                             null,
-                            $generationPrompt
+                            $generationPrompt,
+                            $userId
                         );
                         if ($this->queryReplacementMatchesRejected($candidate, $rejectedSqlHash)) {
                             continue;
