@@ -378,9 +378,8 @@ class ExportWorkerController extends Controller
     }
 
     /**
-     * Replace/append top-level LIMIT for export mode, and strip any top-level
-     * ORDER BY clause (sorting all rows before streaming is extremely expensive
-     * and unnecessary for a CSV download).
+     * Cap a trailing LIMIT for export mode, or strip top-level ordering and
+     * append the export row limit when the query has no LIMIT.
      *
      * @param string $sql
      * @param int $maxRows
@@ -389,10 +388,11 @@ class ExportWorkerController extends Controller
     private function applyExportLimit($sql, $maxRows)
     {
         $trimmed = rtrim($sql, "; \n\t");
-        $trimmed = $this->stripTopLevelOrderBy($trimmed);
-        if (preg_match('/\bLIMIT\s+\d+\s*$/i', $trimmed)) {
-            return preg_replace('/\bLIMIT\s+\d+\s*$/i', 'LIMIT ' . (int)$maxRows, $trimmed);
+        if (preg_match('/\bLIMIT\s+(\d+)\s*$/i', $trimmed, $matches)) {
+            return preg_replace('/\bLIMIT\s+\d+\s*$/i', 'LIMIT ' . min((int)$matches[1], (int)$maxRows), $trimmed);
         }
+
+        $trimmed = $this->stripTopLevelOrderBy($trimmed);
         return $trimmed . "\nLIMIT " . (int)$maxRows;
     }
 
