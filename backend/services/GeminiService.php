@@ -2207,7 +2207,7 @@ GUIDANCE;
                 JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_HEX_TAG
             );
             $sql = json_encode(
-                (string)($example['sql'] ?? ''),
+                FolioSchemaService::maskExampleSqlIdentifiers((string)($example['sql'] ?? '')),
                 JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_HEX_TAG
             );
             if ($question === false || $sql === false) {
