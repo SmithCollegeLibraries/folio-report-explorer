@@ -69,6 +69,16 @@ namespace app\services {
     {
         public static function resolvePrompt(string $prompt, $userId = null): array
         {
+            if (strpos($prompt, 'Using the instance numbers below.') === 0) {
+                return [
+                    'needsClarification' => true,
+                    'clarificationType' => 'reference_resolver_batch_clarification',
+                    'route' => 'clarification',
+                    'routeReason' => 'reference_resolver_batch_clarification',
+                    'resolvedFilters' => [],
+                    'guidanceLines' => [],
+                ];
+            }
             if ($prompt === 'Show me a list of VHS and DVDs at Hillyer Library.') {
                 return [
                     'needsClarification' => false,
@@ -493,7 +503,7 @@ SQL;
     foreach (range(1, 1001) as $identifierNumber) {
         $overflowIdentifiers[] = sprintf('in%04d', $identifierNumber);
     }
-    $overflowPrompt = 'For instance HRIDs: ' . implode(', ', $overflowIdentifiers) . ', show title.';
+    $overflowPrompt = "Using the instance numbers below.\n" . implode("\n", $overflowIdentifiers);
     TestTransport::$responses = [];
     TestTransport::$requests = [];
     $overflow = GeminiService::generateSqlWithShadow($overflowPrompt, 'Smith College');
@@ -501,6 +511,7 @@ SQL;
     twoLaneAssertSame('configured_resource_limit', $overflow['route'] ?? null, '1,001 identifiers must not select the clarification route when two-lane mode is enabled.');
     twoLaneAssertSame('too_many_explicit_identifiers', $overflow['routeReason'] ?? null, '1,001 identifiers must retain a stable internal resource reason.');
     twoLaneAssertContains('1000', (string)($overflow['message'] ?? ''), 'The resource failure message must name the 1,000 identifier limit.');
+    twoLaneAssertContains('Please retry with 1000 or fewer identifiers', (string)($overflow['message'] ?? ''), 'The resource failure must retain the retry wording while naming the new limit.');
     foreach (['sql', 'generationProvenance', 'provenanceLabel', 'needsClarification', 'clarificationItems', 'correctionInstruction', 'recoveryContext', 'recoveryItems'] as $forbiddenField) {
         twoLaneAssertSame(false, array_key_exists($forbiddenField, $overflow), '1,001-identifier hard failure must omit ' . $forbiddenField . '.');
     }
@@ -513,6 +524,7 @@ SQL;
     twoLaneAssertSame(true, $rollbackOverflow['needsClarification'] ?? null, 'False switch may retain the 1,001-identifier rollback clarification.');
     twoLaneAssertSame('clarification', $rollbackOverflow['route'] ?? null, 'False switch must retain the 1,001-identifier clarification route.');
     twoLaneAssertSame('too_many_explicit_identifiers', $rollbackOverflow['clarificationType'] ?? null, 'Rollback overflow must retain its reason.');
+    twoLaneAssertSame('too_many_explicit_identifiers', $rollbackOverflow['routeReason'] ?? null, 'Rollback overflow must retain its internal route reason.');
     twoLaneAssertContains('1000', (string)($rollbackOverflow['question'] ?? ''), 'Rollback clarification must name the 1,000 identifier limit.');
     twoLaneAssertSame(0, count(TestTransport::$requests), 'Rollback identifier clarification must stop before provider generation.');
 

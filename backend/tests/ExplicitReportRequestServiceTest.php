@@ -64,6 +64,51 @@ foreach ($detachedPrompts as $detachedPrompt) {
         'Detached instance HRID lists must be extracted for each supported wording.'
     );
 }
+$L = "\nin00000000001\nin00000000002\nin00000000003";
+$staffDetachedPrompts = [
+    'Using the instance numbers below create a list of linked barcodes. Include the title.' . $L,
+    'Use the instance numbers below to make a list of linked items. Include title and publisher.' . $L,
+    'Using the instance numbers below, build a report that includes title, instance number and order status' . $L,
+    'Build a report using the instance numbers below that includes barcodes, title, instance number and location' . $L,
+    'Using the instance numbers below create a report that includes title, instance number, barcode and location' . $L,
+    'Using the instance numbers below, show title under the heading in00000000009 and limit 20' . $L,
+    'Using the instance numbers below, create a list of titles, limit 20' . $L,
+];
+foreach ($staffDetachedPrompts as $staffPrompt) {
+    $staffRequest = ExplicitReportRequestService::extract($staffPrompt);
+    explicitAssertSame(
+        ['in00000000001', 'in00000000002', 'in00000000003'],
+        $staffRequest['identifiers']['instance_hrid'] ?? null,
+        'Staff detached-list wording must extract only the final HRID block.'
+    );
+}
+$staffWithHeading = ExplicitReportRequestService::extract($staffDetachedPrompts[5]);
+explicitAssertSame(['title'], $staffWithHeading['requestedFields'], 'The detached list must not consume an HRID-shaped heading name, and must retain title.');
+explicitAssertSame(20, $staffWithHeading['limit'], 'Detached-list parsing must retain the requested limit.');
+$staffWithTitles = ExplicitReportRequestService::extract($staffDetachedPrompts[6]);
+explicitAssertSame(['title'], $staffWithTitles['requestedFields'], 'Create a list of titles must retain title as a requested field.');
+explicitAssertSame(20, $staffWithTitles['limit'], 'A detached list after the output clause must retain its limit.');
+
+foreach ([
+    "Using the instance numbers below:\n" . implode("\n", ['in00000000001', 'in00000000002', 'in00000000003']),
+    "Using instance HRIDs listed below:\n" . implode("\n", ['in00000000001', 'in00000000002', 'in00000000003']),
+    "Following instance numbers:\n" . implode("\n", ['in00000000001', 'in00000000002', 'in00000000003']),
+    "Use these instance numbers:\n" . implode("\n", ['in00000000001', 'in00000000002', 'in00000000003']),
+    "Use instance numbers as follows:\n" . implode("\n", ['in00000000001', 'in00000000002', 'in00000000003']),
+    "Instance HRIDs:\n" . implode("\n", ['in00000000001', 'in00000000002', 'in00000000003']),
+] as $markerPrompt) {
+    explicitAssertSame(
+        ['in00000000001', 'in00000000002', 'in00000000003'],
+        ExplicitReportRequestService::extract($markerPrompt)['identifiers']['instance_hrid'] ?? null,
+        'Each supported detached-list marker must use the same final-block grammar.'
+    );
+}
+$familySelectionPrompt = "Using the instance numbers below, generate a list that includes title, publisher and barcode. filter for Smith College Libraries\n\nin00002452774\nin00004512775";
+explicitAssertSame(
+    ['in00002452774', 'in00004512775'],
+    ExplicitReportRequestService::extract($familySelectionPrompt)['identifiers']['instance_hrid'] ?? null,
+    'The family-selection detached-list prompt must retain its two explicit HRIDs.'
+);
 $detachedRequestWithFields = ExplicitReportRequestService::extract(
     "Using the instance numbers below, show title and limit 20\nin00000000001\nin00000000002\nin00000000003"
 );
@@ -81,6 +126,13 @@ $outputOnlyInstanceNumber = ExplicitReportRequestService::extract('Include the i
 explicitAssertSame([], $outputOnlyInstanceNumber['identifiers'], 'An HRID-shaped word next to an output-only label must not become a filter.');
 $outputOnlyInstanceColumn = ExplicitReportRequestService::extract('Include the title and instance number in00000000001');
 explicitAssertSame([], $outputOnlyInstanceColumn['identifiers'], 'An output-only instance number column must not capture its HRID-shaped label value.');
+$repeatedAnchoredInstances = ExplicitReportRequestService::extract('Show title for instance number in00000000001 and instance number in00000000002');
+explicitAssertSame(['in00000000001', 'in00000000002'], $repeatedAnchoredInstances['identifiers']['instance_hrid'] ?? null, 'Repeated anchored instance-number labels must retain base extraction behavior.');
+$detachedAndOutputLabel = ExplicitReportRequestService::extract("Using the instance numbers below, include title and instance number\nin00000000001 in00000000002");
+explicitAssertSame(['in00000000001', 'in00000000002'], $detachedAndOutputLabel['identifiers']['instance_hrid'] ?? null, 'Output fields between a detached label and its block must not hide the block.');
+$sameValueAtDifferentLabels = ExplicitReportRequestService::extract('For barcode in00000000001. For instance number in00000000001.');
+explicitAssertSame(['in00000000001'], $sameValueAtDifferentLabels['identifiers']['item_barcode'] ?? null, 'A barcode anchor must retain its value.');
+explicitAssertSame(['in00000000001'], $sameValueAtDifferentLabels['identifiers']['instance_hrid'] ?? null, 'The same spelling at a separate instance-number anchor must remain an HRID.');
 
 $uuidRequest = ExplicitReportRequestService::extract('For instance ID 550e8400-e29b-41d4-a716-446655440000 and item ID "550e8400-e29b-41d4-a716-446655440001", show title.');
 explicitAssertSame(['550e8400-e29b-41d4-a716-446655440000'], $uuidRequest['identifiers']['instance_id'], 'UUID instance identifiers require an explicit instance ID label.');
@@ -116,7 +168,7 @@ $boundaryPrompt = 'For instance HRIDs: ' . implode(', ', $boundaryValues)
     . '. For barcode inbc0001. For barcode inbc0001.';
 $boundaryRequest = ExplicitReportRequestService::extract($boundaryPrompt);
 explicitAssertFalse($boundaryRequest['needsClarification'], 'Exactly 1,000 distinct explicit identifiers across kinds must pass.');
-explicitAssertSame(999, count($boundaryRequest['identifiers']['instance_hrid'] ?? []), 'The barcode overlap must not be counted as an HRID, and repeated HRIDs must deduplicate.');
+explicitAssertSame(999, count($boundaryRequest['identifiers']['instance_hrid'] ?? []), 'Repeated HRIDs must deduplicate while the mixed identifier total remains at the limit.');
 explicitAssertSame(['in00001', 'in00002'], array_slice($boundaryRequest['identifiers']['instance_hrid'], 0, 2), 'Identifier repeats must preserve first-seen order.');
 explicitAssertSame(['inbc0001'], $boundaryRequest['identifiers']['item_barcode'] ?? null, 'Repeated barcode values must count once alongside HRIDs.');
 $overflowPrompt = $boundaryPrompt . ' For barcode inbc0002.';
@@ -124,6 +176,14 @@ $overflowRequest = ExplicitReportRequestService::extract($overflowPrompt);
 explicitAssertTrue($overflowRequest['needsClarification'], 'More than 1,000 distinct explicit identifiers must request clarification.');
 explicitAssertSame('too_many_explicit_identifiers', $overflowRequest['clarificationReason'], 'Identifier overflow must retain its stable clarification reason.');
 explicitAssertSame(1000, count($overflowRequest['identifiers']['instance_hrid'] ?? []) + count($overflowRequest['identifiers']['item_barcode'] ?? []), 'Overflow handling must retain exactly 1,000 distinct values.');
+$periodOverflowValues = [];
+foreach (range(1, 1001) as $number) {
+    $periodOverflowValues[] = sprintf('in%05d', $number);
+}
+$periodOverflow = ExplicitReportRequestService::extract("Using the instance numbers below.\n" . implode("\n", $periodOverflowValues));
+explicitAssertTrue($periodOverflow['needsClarification'], 'A 1,001-value detached block after a period must trigger overflow.');
+explicitAssertSame('too_many_explicit_identifiers', $periodOverflow['clarificationReason'], 'Detached-list overflow must retain its stable reason.');
+explicitAssertSame(1000, count($periodOverflow['identifiers']['instance_hrid'] ?? []), 'Detached-list overflow must retain exactly 1,000 HRIDs.');
 
 $ordinaryNumbers = ExplicitReportRequestService::extract('Show spending for 2024 with a $20.00 threshold and top 10 results.');
 explicitAssertFalse($ordinaryNumbers['applicable'], 'Years, currency, and unlabeled numeric tokens must not become identifiers.');
