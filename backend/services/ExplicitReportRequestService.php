@@ -9,7 +9,7 @@ require_once __DIR__ . '/ExploratorySqlAnalysisService.php';
  */
 final class ExplicitReportRequestService
 {
-    private const MAX_IDENTIFIERS = 500;
+    public const MAX_IDENTIFIERS = 1000;
 
     // An identifier label only introduces values when the request frames it as a
     // filter ("for barcode X") or marks the values explicitly ("barcodes are X").
@@ -28,24 +28,14 @@ final class ExplicitReportRequestService
     public static function extract(string $prompt): array
     {
         $identifiers = [];
-        self::appendIdentifiers(
-            $identifiers,
-            'instance_hrid',
-            self::extractAnchoredValues(
-                $prompt,
-                self::anchorPattern('instance\s*(?:numbers?|hrids?)'),
-                '/^in[0-9][a-z0-9_-]*$/i'
-            )
+        $barcodes = self::extractAnchoredValues(
+            $prompt, self::anchorPattern('(?:item\s+)?barcodes?'), '/^[a-z0-9_-]+$/i'
         );
-        self::appendIdentifiers(
-            $identifiers,
-            'item_barcode',
-            self::extractAnchoredValues(
-                $prompt,
-                self::anchorPattern('(?:item\s+)?barcodes?'),
-                '/^[a-z0-9_-]+$/i'
-            )
+        $instanceHrids = self::extractAnchoredValues(
+            $prompt, self::anchorPattern('instance\s*(?:numbers?|hrids?)'), '/^in[0-9][a-z0-9_-]*$/i'
         );
+        self::appendIdentifiers($identifiers, 'instance_hrid', array_values(array_diff($instanceHrids, $barcodes)));
+        self::appendIdentifiers($identifiers, 'item_barcode', $barcodes);
         self::appendIdentifiers(
             $identifiers,
             'instance_id',
@@ -158,18 +148,22 @@ final class ExplicitReportRequestService
 
     private static function anchorPattern(string $label): string
     {
+        $instanceHrid = $label === 'instance\s*(?:numbers?|hrids?)';
         $article = '(?:an?\s+|the\s+)?';
+        $leadIns = $instanceHrid ? '(?:' . self::IDENTIFIER_FILTER_LEAD_INS . '|from)' : self::IDENTIFIER_FILTER_LEAD_INS;
+        $label = $instanceHrid ? '(?:following\s+)?' . $label : $label;
+        $detachedList = $instanceHrid
+            ? '(?:\s+(?:listed\s+)?below\b(?:(?!\binstance\s*(?:numbers?|hrids?)\b)[^.!?])*?(?=\bin[0-9][a-z0-9_-]*\b))?'
+            : '';
 
         return '/(?:'
             // "for barcode X", "filtered by instance number Y"
-            . '\b' . self::IDENTIFIER_FILTER_LEAD_INS . '\s+' . $article . $label . '\b\s*'
+            . '\b' . $leadIns . '\s+' . $article . $label . '\b' . $detachedList . '\s*'
             . self::IDENTIFIER_VALUE_MARKERS . '?'
-            // "instance IDs X and item IDs Y" — a conjunction continues an
-            // identifier phrase, but not a comma-separated output list
-            // ("title, call number, and barcode, ...").
-            . '|(?<![,;])\s+and\s+' . $article . $label . '\b\s*' . self::IDENTIFIER_VALUE_MARKERS . '?'
+            // Conjunctive identifier labels continue the anchor unless they belong to an output clause.
+            . '|(?<![,;])\s+and\s+' . $article . $label . '\b' . $detachedList . '\s*' . self::IDENTIFIER_VALUE_MARKERS . '?'
             // "barcodes are X, Y", "instance HRIDs: X"
-            . '|\b' . $label . '\b\s*' . self::IDENTIFIER_VALUE_MARKERS
+            . '|\b' . $label . '\b' . $detachedList . '\s*' . self::IDENTIFIER_VALUE_MARKERS
             . ')\s*/i';
     }
 
@@ -178,6 +172,11 @@ final class ExplicitReportRequestService
         if (preg_match_all($anchorPattern, $prompt, $anchors, PREG_OFFSET_CAPTURE) !== false) {
             $values = [];
             foreach ($anchors[0] as $anchor) {
+                if ($valuePattern === '/^in[0-9][a-z0-9_-]*$/i'
+                    && preg_match('/^\s+and\b/i', $anchor[0]) === 1
+                    && preg_match('/\b(?:show|include|return|display|provide|generate)\b[^.!?]*$/i', substr($prompt, 0, $anchor[1])) === 1) {
+                    continue;
+                }
                 $tail = substr($prompt, $anchor[1] + strlen($anchor[0]));
                 $values = array_merge($values, self::readValueSequence($tail, $valuePattern));
             }

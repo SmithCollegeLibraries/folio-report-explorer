@@ -796,21 +796,24 @@ $terminalOutcomes = terminalTelemetryOutcomes();
 repairAssertSame(0, count($terminalOutcomes), 'Static/model validation must not emit terminal validated before database preflight.');
 
 TestTransport::$responses = [
-    geminiText("SELECT inst.hrid AS instance_hrid, inst.title, item.barcode FROM inventory.instance__t inst JOIN inventory.item__t item ON item.id = inst.id WHERE inst.hrid = 'in0001' LIMIT 20"),
-    geminiText("SELECT inst.hrid AS instance_hrid, inst.title, item.barcode, inst.publication_date FROM inventory.instance__t inst JOIN inventory.item__t item ON item.id = inst.id WHERE inst.hrid IN ('in0001', 'in0002') LIMIT 20"),
+    geminiText("SELECT inst.hrid AS instance_hrid, inst.title FROM inventory.instance__t inst WHERE inst.hrid IN ('in00000000001', 'in00000000002') LIMIT 20"),
+    geminiText("SELECT inst.hrid AS instance_hrid, inst.title FROM inventory.instance__t inst WHERE inst.hrid IN ('in00000000001', 'in00000000002', 'in00000000003') LIMIT 20"),
 ];
 TestTransport::$requests = [];
 Yii::$logs = [];
 $explicitValuesResult = GeminiService::generateSqlWithShadow(
-    'For instance numbers in0001, in0002, show title, barcode, and publication date. Limit 20.',
+    "Using the instance numbers below, show title and limit 20\nin00000000001\nin00000000002\nin00000000003",
     null,
     null,
     true
 );
-repairAssertSame(1, $explicitValuesResult['repairAttempts'] ?? null, 'An explicit-value omission must enter the existing bounded repair path.');
+repairAssertSame(1, $explicitValuesResult['repairAttempts'] ?? null, 'A detached-list omission must enter the existing bounded repair path.');
 repairAssertContains('EXPLICIT REPORT VALUES', json_encode(TestTransport::$requests[0]), 'The generation prompt must include server-authored explicit-value guidance.');
-repairAssertSame(['in0001', 'in0002'], $explicitValuesResult['_askEvidence']['explicitReportRequest']['identifiers']['instance_hrid'] ?? null, 'Server-extracted explicit identifiers must remain trusted Ask evidence.');
-repairAssertSame(['title', 'barcode', 'publication_date'], $explicitValuesResult['_askEvidence']['explicitReportRequest']['requestedFields'] ?? null, 'Server-extracted requested fields must remain trusted Ask evidence.');
+repairAssertContains('in00000000003', json_encode(TestTransport::$requests[0]), 'The detached HRIDs must appear in generation guidance.');
+repairAssertContains('in00000000003', json_encode(TestTransport::$requests[1]), 'The missing last HRID must be passed to the repair request.');
+repairAssertSame(['in00000000001', 'in00000000002', 'in00000000003'], $explicitValuesResult['_askEvidence']['explicitReportRequest']['identifiers']['instance_hrid'] ?? null, 'Detached explicit identifiers must remain trusted Ask evidence.');
+repairAssertSame(['title'], $explicitValuesResult['_askEvidence']['explicitReportRequest']['requestedFields'] ?? null, 'Server-extracted requested fields must remain trusted Ask evidence.');
+repairAssertSame(20, $explicitValuesResult['_askEvidence']['explicitReportRequest']['limit'] ?? null, 'The detached list must retain its explicit limit.');
 
 Yii::$logs = [];
 $logValidationFailure = new ReflectionMethod(GeminiService::class, 'logValidationFailure');

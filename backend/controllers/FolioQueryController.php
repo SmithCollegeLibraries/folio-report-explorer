@@ -12,6 +12,7 @@ use app\services\FolioSchemaService;
 use app\services\SqlBuilderService;
 use app\services\LocalReportSqlService;
 use app\services\GeminiService;
+use app\services\ExplicitReportRequestService;
 use app\services\SettingsService;
 use app\services\DatabaseRetryService;
 use app\services\IndexRecommendationService;
@@ -3534,6 +3535,15 @@ class FolioQueryController extends Controller
         if ($question === '' || $rejectedSql === '') {
             Yii::$app->response->statusCode = 409;
             return ['error' => 'The rejected report is missing trusted generation evidence.'];
+        }
+        if (!empty(ExplicitReportRequestService::extract($question)['needsClarification'])) {
+            $campus = trim((string)($authorizedScope['campus'] ?? '')) ?: null;
+            return $this->finalizeAskResponse(
+                GeminiService::explicitIdentifierOverflowResponse(),
+                $question,
+                $userId,
+                ['campus' => $campus, 'parentGenerationId' => $generationId]
+            );
         }
 
         $generationPrompt = $this->buildQueryReplacementPrompt(

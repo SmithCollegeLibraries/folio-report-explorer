@@ -167,6 +167,22 @@ replacementAssert(stripos($controller->captured['generationPrompt'] ?? '', 'mate
 replacementAssert(($controller->reviewRecorder->records[0]['parentGenerationId'] ?? null) === 'generation-rejected', 'Persisted replacement evidence must link to the rejected generation.');
 replacementAssert($db->createCommand('SELECT replacement_generation_id FROM ai_query_feedback WHERE id = :id', [':id' => $feedbackId])->queryScalar() === ($replacement['generationId'] ?? null), 'Successful replacement generation must be stored on the feedback row.');
 
+$overflowValues = [];
+foreach (range(1, 1001) as $identifierNumber) {
+    $overflowValues[] = sprintf('in%05d', $identifierNumber);
+}
+$db->createCommand()->update('ai_report_generations', [
+    'original_question' => "Using the instance numbers below, show title and limit 20\n" . implode(' ', $overflowValues),
+], ['id' => 'generation-rejected'])->execute();
+Yii::$app->params['nl2sqlTwoLaneEnabled'] = true;
+Yii::$app->request->setBodyParams(['resolvedContext' => $scope]);
+$overflowController = replacementController([]);
+$overflow = $overflowController->actionQueryFeedbackReplacement($feedbackId);
+replacementAssert(($overflow['errorType'] ?? null) === 'configured_resource_limit', 'An over-limit stored question must return the configured resource-limit response.');
+replacementAssert(($overflow['routeReason'] ?? null) === 'too_many_explicit_identifiers', 'Replacement overflow must retain the explicit identifier reason.');
+replacementAssert(strpos((string)($overflow['message'] ?? ''), '1000') !== false, 'Replacement overflow must name the 1,000 identifier limit.');
+replacementAssert($overflowController->captured === [], 'An over-limit stored question must stop before the replacement generation method.');
+
 Yii::$app->user->setIdentity(new QueryReplacementIdentity(18));
 Yii::$app->request->setBodyParams(['resolvedContext' => $scope]);
 $forbidden = replacementController(['sql' => $differentSql, 'dataSource' => 'local'])
