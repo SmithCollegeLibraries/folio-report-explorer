@@ -452,12 +452,13 @@ function insertFolioMemoryJob($db, string $jobId, string $sql, string $question)
 
 function insertFolioMemoryGeneration(
     AdministratorReviewService $service,
-    string $jobId,
+    ?string $jobId,
     string $question,
     string $sql,
     array $confidenceEvidence,
     ?string $parentGenerationId = null,
-    ?array $schemaMetadata = null
+    ?array $schemaMetadata = null,
+    string $routeReason = 'query_execution'
 ): array {
     $schemaMetadata = $schemaMetadata ?? FolioSchemaService::getMetadata();
     $schemaMetadata = [
@@ -472,7 +473,7 @@ function insertFolioMemoryGeneration(
         'responseMode' => 'exploratory',
         'executionMode' => 'exploratory',
         'route' => 'gemini',
-        'routeReason' => 'query_execution',
+        'routeReason' => $routeReason,
         'validationStatus' => 'validated',
         'generatedSql' => $sql,
         'confidenceEvidence' => $confidenceEvidence,
@@ -538,7 +539,7 @@ foreach ($markerCases as $index => $case) {
 
 $lineageQuestion = 'Synthetic literal warning lineage question';
 $lineageSql = 'SELECT COUNT(*) FROM circulation.audit_loan__t';
-$lineageEditedSql = 'SELECT COUNT(*) FROM circulation.audit_loan__t WHERE loan.date_created > \'2026-01-01\'';
+$lineageEditedSql = $lineageSql . ' WHERE TRUE';
 $lineageSourceJob = 'job-warning-lineage-source';
 insertFolioMemoryJob($db, $lineageSourceJob, $lineageSql, $lineageQuestion);
 $lineageSource = insertFolioMemoryGeneration(
@@ -568,25 +569,56 @@ $trustedReuseJob = 'job-warning-lineage-trusted-reuse';
 insertFolioMemoryJob($db, $trustedReuseJob, $lineageSql, $lineageQuestion);
 $service->linkExecutionGeneration($trustedReuse['generation'], $trustedReuseJob, $trustedReuse['provenanceGeneration']);
 
-$cleanReplacementJob = 'job-warning-clean-replacement';
-insertFolioMemoryJob($db, $cleanReplacementJob, $lineageSql, $lineageQuestion);
+$cleanReplacementSql = $lineageSql . ' WHERE 1 = 1';
 $cleanReplacement = insertFolioMemoryGeneration(
     $service,
-    $cleanReplacementJob,
+    null,
     $lineageQuestion,
-    $lineageSql,
+    $cleanReplacementSql,
     [],
-    $lineageSource['generationId']
+    $lineageSource['generationId'],
+    null,
+    'feedback_replacement'
 );
-$warnedReplacementJob = 'job-warning-marked-replacement';
-insertFolioMemoryJob($db, $warnedReplacementJob, $lineageSql, $lineageQuestion);
+$cleanReplacementJob = 'job-warning-clean-replacement-execution';
+$cleanReplacementExecution = $service->resolveExecutionGeneration(
+    $cleanReplacement['generationId'],
+    17,
+    $cleanReplacementSql
+);
+insertFolioMemoryJob($db, $cleanReplacementJob, $cleanReplacementSql, $lineageQuestion);
+$service->linkExecutionGeneration(
+    $cleanReplacementExecution['generation'],
+    $cleanReplacementJob,
+    $cleanReplacementExecution['provenanceGeneration']
+);
+$warnedReplacementSql = $lineageSql . ' WHERE FALSE';
 $warnedReplacement = insertFolioMemoryGeneration(
     $service,
-    $warnedReplacementJob,
+    null,
     $lineageQuestion,
-    $lineageSql,
+    $warnedReplacementSql,
     ['literalValueWarning' => ['count' => 2]],
-    $lineageSource['generationId']
+    $lineageSource['generationId'],
+    null,
+    'feedback_replacement'
+);
+queryMemoryReuseAssert(
+    $db->createCommand('SELECT route_reason FROM ai_report_generations WHERE id = :id', [':id' => $cleanReplacement['generationId']])->queryScalar() === 'feedback_replacement'
+        && $db->createCommand('SELECT route_reason FROM ai_report_generations WHERE id = :id', [':id' => $warnedReplacement['generationId']])->queryScalar() === 'feedback_replacement',
+    'Replacement generation fixtures must use the route reason stored by the replacement endpoint.'
+);
+$warnedReplacementJob = 'job-warning-marked-replacement-execution';
+$warnedReplacementExecution = $service->resolveExecutionGeneration(
+    $warnedReplacement['generationId'],
+    17,
+    $warnedReplacementSql
+);
+insertFolioMemoryJob($db, $warnedReplacementJob, $warnedReplacementSql, $lineageQuestion);
+$service->linkExecutionGeneration(
+    $warnedReplacementExecution['generation'],
+    $warnedReplacementJob,
+    $warnedReplacementExecution['provenanceGeneration']
 );
 $missingGenerationJob = 'job-warning-no-generation';
 insertFolioMemoryJob($db, $missingGenerationJob, $lineageSql, 'Synthetic completed job without a generation');
@@ -606,8 +638,8 @@ foreach ([
     [$executionJob, $lineageSql],
     [$editedJob, $lineageEditedSql],
     [$trustedReuseJob, $lineageSql],
-    [$cleanReplacementJob, $lineageSql],
-    [$warnedReplacementJob, $lineageSql],
+    [$cleanReplacementJob, $cleanReplacementSql],
+    [$warnedReplacementJob, $warnedReplacementSql],
 ] as $job) {
     $lineageCandidates[] = [
         'jobId' => $job[0],
@@ -622,29 +654,18 @@ foreach (array_slice($lineageHydrated, 0, 4) as $candidate) {
 }
 queryMemoryReuseAssert(
     empty($lineageHydrated[4]['literalValueWarning']) && !empty($lineageHydrated[5]['literalValueWarning']),
-    'Replacement generations must use their own evidence rather than inherit the parent warning.'
+    'Replacement execution children must use their replacement evidence rather than inherit the original parent warning.'
 );
 $folioMetadata = FolioSchemaService::getMetadata();
-$lineageExamples = QueryMemoryService::selectAiExamples([
-    'question' => $lineageQuestion,
-    'dataSource' => 'folio',
-    'userId' => 17,
-    'schemaVersionFingerprint' => QueryMemoryService::schemaVersionFingerprint($folioMetadata),
-    'scopeFingerprint' => QueryMemoryService::scopeFingerprint('folio', []),
-], $lineageHydrated);
-queryMemoryReuseAssert(
-    array_column($lineageExamples, 'id') === [$cleanReplacement['generationId']]
-        && ($lineageExamples[0]['rankTier'] ?? null) === 'neutral_success',
-    'A clean replacement of a warned parent must remain eligible as a neutral example.'
-);
 $storedFolioExamples = QueryMemoryService::selectAiExamplesFromStorage([
     'question' => $lineageQuestion,
     'dataSource' => 'folio',
     'authorizedScope' => [],
 ]);
 queryMemoryReuseAssert(
-    array_column($storedFolioExamples, 'id') === [$cleanReplacement['generationId']],
-    'Storage selection must return the unwarned FOLIO replacement only and skip a completed job without a generation.'
+    array_column($storedFolioExamples, 'id') === [$cleanReplacementExecution['generation']->id]
+        && ($storedFolioExamples[0]['rankTier'] ?? null) === 'neutral_success',
+    'Storage selection must return the clean replacement execution child as neutral and skip a completed job without a generation.'
 );
 
 $sharedApprovalSql = 'SELECT COUNT(*) FROM circulation.audit_loan__t';
@@ -689,6 +710,19 @@ $db->createCommand()->insert('ai_query_feedback', [
     'admin_reuse_approved_at' => '2026-08-26 12:00:00',
     'created_at' => '2026-08-26 12:00:00',
 ])->execute();
+$db->createCommand()->insert('ai_query_feedback', [
+    'user_id' => 31,
+    'generation_id' => null,
+    'query_job_id' => null,
+    'sql_hash' => hash('sha256', $sharedApprovalSql),
+    'result_accuracy' => 'accurate',
+    'direct_reuse_schema_fingerprint' => QueryMemoryService::directReuseSchemaFingerprint($sharedSchema),
+    'schema_version_fingerprint' => $sharedVersionFingerprint,
+    'scope_fingerprint' => $sharedScopeFingerprint,
+    'reuse_suppressed' => 0,
+    'admin_reuse_approved_at' => '   ',
+    'created_at' => '2026-08-26 12:01:00',
+])->execute();
 $approvalJobs = (new yii\db\Query())->from('query_jobs')->where(['id' => [$warnedSiblingJob, $approvedSiblingJob]])->all($db);
 $approvalCandidates = QueryMemoryService::hydrateCandidates([
     ['jobId' => $warnedSiblingJob, 'question' => 'Synthetic sibling approval question', 'sql' => $sharedApprovalSql, 'dataSource' => 'folio'],
@@ -698,8 +732,8 @@ $warnedSiblingCandidate = $approvalCandidates[0];
 queryMemoryReuseAssert(
     !empty($warnedSiblingCandidate['literalValueWarning'])
         && $warnedSiblingCandidate['resultAccuracy'] === 'accurate'
-        && !empty($warnedSiblingCandidate['adminReuseApprovedAt']),
-    'Accurate approval on a sibling generation with the same SQL, schema, and scope must hydrate onto the warned generation.'
+        && $warnedSiblingCandidate['adminReuseApprovedAt'] === '2026-08-26 12:00:00',
+    'A whitespace-only approval must not beat a valid same-SQL, same-schema, same-scope sibling approval.'
 );
 $siblingApprovalReuse = QueryMemoryService::findDirectReuse([
     'question' => 'Synthetic sibling approval question',

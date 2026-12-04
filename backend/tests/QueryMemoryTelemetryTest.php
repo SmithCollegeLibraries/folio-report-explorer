@@ -67,7 +67,7 @@ try {
         'adminReuseApprovedAt' => '2026-08-26 12:00:00',
         'sql' => 'DELETE FROM circulation.audit_loan__t',
     ])]);
-    QueryMemoryService::findDirectReuse($baseRequest, [array_merge($baseCandidate, [
+    $wrongScopeMatch = QueryMemoryService::findDirectReuse($baseRequest, [array_merge($baseCandidate, [
         'id' => 'warned-approved-wrong-scope',
         'literalValueWarning' => true,
         'adminReuseApprovedAt' => '2026-08-26 12:00:00',
@@ -141,21 +141,27 @@ telemetryAssert(($reuseSelected['directReuseSchemaFingerprint'] ?? null) === 'st
 $exampleSelected = $events[array_search('example_selected', $eventNames, true)];
 telemetryAssert(($exampleSelected['schemaVersionFingerprint'] ?? null) === 'global-current', 'Example telemetry must identify the global schema-version fingerprint.');
 
-$literalWarningEvents = array_values(array_filter($events, static function (array $event): bool {
-    return ($event['event'] ?? null) === 'reuse_candidate_rejected'
-        && ($event['reason'] ?? null) === 'literal_value_warning';
-}));
-telemetryAssert(count($literalWarningEvents) === 3, 'Each warned direct/example candidate must emit exactly one warning rejection event.');
-telemetryAssert(
-    array_map(static function (array $event): array {
-        return [$event['candidateId'] ?? null, $event['stage'] ?? null];
-    }, $literalWarningEvents) === [
-        ['warned-direct', 'direct'],
-        ['warned-example-unrated', 'example'],
-        ['warned-example-unsure', 'example'],
-    ],
-    'Warning rejection telemetry must identify only the candidate and stage at each lookup.'
-);
+telemetryAssert($wrongScopeMatch === null, 'An approved warned candidate with a scope mismatch must still be rejected.');
+foreach ([
+    ['warned-direct', 'direct'],
+    ['warned-example-unrated', 'example'],
+    ['warned-example-unsure', 'example'],
+] as $expectedRejection) {
+    [$candidateId, $stage] = $expectedRejection;
+    $candidateRejections = array_values(array_filter($events, static function (array $event) use ($candidateId, $stage): bool {
+        return ($event['event'] ?? null) === 'reuse_candidate_rejected'
+            && ($event['candidateId'] ?? null) === $candidateId
+            && ($event['stage'] ?? null) === $stage;
+    }));
+    telemetryAssert(
+        count($candidateRejections) === 1,
+        "Candidate {$candidateId} at {$stage} must emit exactly one candidate-rejected event."
+    );
+    telemetryAssert(
+        ($candidateRejections[0]['reason'] ?? null) === 'literal_value_warning',
+        "Candidate {$candidateId} at {$stage} must retain the literal warning reason."
+    );
+}
 $suppressionEvents = array_values(array_filter($events, static function (array $event): bool {
     return ($event['event'] ?? null) === 'reuse_suppressed'
         && ($event['candidateId'] ?? null) === 'warned-suppressed';
@@ -173,8 +179,10 @@ telemetryAssert(
     'SQL policy rejection must keep precedence over the warning even when the candidate is approved.'
 );
 telemetryAssert(
-    count(array_filter($literalWarningEvents, static function (array $event): bool {
-        return in_array($event['candidateId'] ?? null, ['warned-approved-unsafe', 'warned-approved-wrong-scope'], true);
+    count(array_filter($events, static function (array $event): bool {
+        return ($event['event'] ?? null) === 'reuse_candidate_rejected'
+            && ($event['reason'] ?? null) === 'literal_value_warning'
+            && in_array($event['candidateId'] ?? null, ['warned-approved-unsafe', 'warned-approved-wrong-scope'], true);
     })) === 0,
     'Approval must not bypass SQL policy or scope compatibility and those failures must keep their existing reason.'
 );

@@ -260,8 +260,13 @@ $warnedDirect = memoryCandidate([
     'resultAccuracy' => 'accurate',
     'accurateFeedbackUserIds' => [17],
     'literalValueWarning' => true,
+    'completedAt' => '2026-08-22 10:00:00',
 ]);
-$unwarnedDirect = memoryCandidate(['id' => 'unwarned-direct', 'resultAccuracy' => 'accurate']);
+$unwarnedDirect = memoryCandidate([
+    'id' => 'unwarned-direct',
+    'resultAccuracy' => 'accurate',
+    'completedAt' => '2026-08-20 10:00:00',
+]);
 $warnedDirectMatch = QueryMemoryService::findDirectReuse($directRequest, [$warnedDirect, $unwarnedDirect]);
 assertQueryMemory(
     ($warnedDirectMatch['id'] ?? null) === 'unwarned-direct',
