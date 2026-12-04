@@ -31,6 +31,7 @@ use app\services\AskGenerationEvidenceService;
 use app\services\AskGenerationCoordinatorService;
 use app\services\AskResponseContractService;
 use app\services\AskUserExplanationService;
+use app\services\LiteralValueWarningService;
 use app\services\CatalogingReportCompilerService;
 use app\services\ReportExecutionContractService;
 use app\services\ReportRunTitleService;
@@ -54,6 +55,7 @@ require_once __DIR__ . '/../services/AskRequestPolicyService.php';
 require_once __DIR__ . '/../services/AskGenerationCoordinatorService.php';
 require_once __DIR__ . '/../services/AskResponseContractService.php';
 require_once __DIR__ . '/../services/AskUserExplanationService.php';
+require_once __DIR__ . '/../services/LiteralValueWarningService.php';
 require_once __DIR__ . '/../services/ExpenseClassScopeService.php';
 require_once __DIR__ . '/../services/ExpenseAllocationApiService.php';
 require_once __DIR__ . '/../services/ReportRunTitleService.php';
@@ -706,9 +708,7 @@ class FolioQueryController extends Controller
         if (!isset($result['sql'])) {
             return false;
         }
-        $params = is_array(Yii::$app->params ?? null) ? Yii::$app->params : [];
-        $twoLaneEnabled = !array_key_exists('nl2sqlTwoLaneEnabled', $params)
-            || (bool)$params['nl2sqlTwoLaneEnabled'];
+        $twoLaneEnabled = $this->isAskTwoLaneEnabled();
         $isCanonical = ($result['generationProvenance'] ?? null) === AskResponseContractService::PROVENANCE_VERIFIED_PATTERN
             || ($result['mode'] ?? null) === 'canonical'
             || (($result['route'] ?? null) === 'builder_intent'
@@ -2616,6 +2616,7 @@ class FolioQueryController extends Controller
         }
         $evidence = AskGenerationEvidenceService::build($result, $context + ['prompt' => $prompt]);
         $classification = AskConfidenceClassificationService::classify($evidence);
+        $this->literalValueWarningService()->appendAskWarnings($result, $evidence, $this->isAskTwoLaneEnabled(), !empty(Yii::$app->params['nl2sqlForceLegacy']));
         try {
             $record = $this->administratorReviewService()->recordGeneration(
                 $evidence + $classification + ['userId' => $userId]
@@ -2696,6 +2697,15 @@ class FolioQueryController extends Controller
     protected function administratorReviewService()
     {
         return new AdministratorReviewService();
+    }
+
+    protected function literalValueWarningService() { return new LiteralValueWarningService(); }
+
+    private function isAskTwoLaneEnabled(): bool
+    {
+        $params = is_array(Yii::$app->params ?? null) ? Yii::$app->params : [];
+        return !array_key_exists('nl2sqlTwoLaneEnabled', $params)
+            || (bool)$params['nl2sqlTwoLaneEnabled'];
     }
 
     /**
@@ -3072,9 +3082,7 @@ class FolioQueryController extends Controller
             return $this->buildAskPostgresConnectivityFailure();
         }
 
-        $params = is_array(Yii::$app->params ?? null) ? Yii::$app->params : [];
-        $twoLaneEnabled = !array_key_exists('nl2sqlTwoLaneEnabled', $params)
-            || (bool)$params['nl2sqlTwoLaneEnabled'];
+        $twoLaneEnabled = $this->isAskTwoLaneEnabled();
         if ($twoLaneEnabled) {
             return $this->buildAskGenerationFailedResponse();
         }

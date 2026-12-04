@@ -123,11 +123,26 @@ final class QueryReplacementReviewRecorder
     }
 }
 
+final class QueryReplacementLiteralValidator
+{
+    public $calls = [];
+
+    public function validate(string $sql, array $tables = []): array
+    {
+        $this->calls[] = ['sql' => $sql, 'tables' => $tables];
+        return [[
+            'table' => 'orders.po_line__t', 'column' => 'order_format', 'literal' => 'Replacement',
+            'sampledValues' => ['Print'], 'sampledCount' => 1,
+        ]];
+    }
+}
+
 final class QueryReplacementController extends FolioQueryController
 {
     public $replacementResult = [];
     public $captured = [];
     public $reviewRecorder;
+    public $warningService;
 
     protected function generateReplacementAiSql(
         string $question,
@@ -142,6 +157,11 @@ final class QueryReplacementController extends FolioQueryController
     protected function administratorReviewService()
     {
         return $this->reviewRecorder;
+    }
+
+    protected function literalValueWarningService()
+    {
+        return $this->warningService ?: new \app\services\LiteralValueWarningService(null, function () { return []; });
     }
 }
 
@@ -425,6 +445,69 @@ $storedFolioReplacementGeneration = $db->createCommand(
     [':id' => $folioFeedbackId]
 )->queryScalar();
 replacementAssert($storedFolioReplacementGeneration === ($exhaustedReplacement['generationId'] ?? null), 'A successful fresh retry must retain replacement ownership and lineage storage.');
+
+$warningJobId = 'job-folio-warning-rejected';
+$warningGenerationId = 'generation-folio-warning-rejected';
+$db->createCommand()->insert('query_jobs', [
+    'id' => $warningJobId,
+    'user_id' => 17,
+    'status' => 'completed',
+    'source' => 'nl',
+    'data_source' => 'folio',
+    'sql_text' => $folioRejectedSql,
+    'sql_hash' => hash('sha256', $folioRejectedSql),
+    'metadata' => json_encode(['originalPrompt' => $replacementQuestion, 'resolvedContext' => $folioScope]),
+])->execute();
+$db->createCommand()->insert('ai_report_generations', [
+    'id' => $warningGenerationId,
+    'query_job_id' => $warningJobId,
+    'user_id' => 17,
+    'original_question' => $replacementQuestion,
+    'generated_sql' => $folioRejectedSql,
+    'sql_hash' => hash('sha256', $folioRejectedSql),
+    'provenance_json' => json_encode(['generationProvenance' => 'ai_built']),
+])->execute();
+$db->createCommand()->insert('ai_query_feedback', [
+    'user_id' => 17,
+    'generation_id' => $warningGenerationId,
+    'query_job_id' => $warningJobId,
+    'generated_sql' => $folioRejectedSql,
+    'sql_hash' => hash('sha256', $folioRejectedSql),
+    'result_accuracy' => 'inaccurate',
+    'feedback_note' => 'Synthetic request for replacement warning.',
+    'data_source' => 'folio',
+    'scope_fingerprint' => $folioScopeFingerprint,
+    'reuse_suppressed' => 1,
+])->execute();
+$warningFeedbackId = (int)$db->getLastInsertID();
+$replacementWarningSql = "SELECT pl.id FROM orders.po_line__t pl WHERE pl.order_format = 'Replacement'";
+$replacementWarningRecorder = new QueryReplacementLiteralValidator();
+$replacementWarningController = replacementController([
+    'sql' => $replacementWarningSql,
+    'dataSource' => 'folio',
+    'mode' => 'exploratory',
+    'route' => 'exploratory_legacy_freeform',
+    'routeReason' => 'feedback_replacement',
+    'generationProvenance' => 'ai_built',
+]);
+$replacementWarningController->warningService = new \app\services\LiteralValueWarningService(
+    $replacementWarningRecorder,
+    function () { return ['orders.po_line__t' => ['sampleValues' => ['order_format' => ['Print']], 'sampleComplete' => ['order_format' => true]]]; }
+);
+Yii::$app->user->setIdentity(new QueryReplacementIdentity(17));
+Yii::$app->request->setBodyParams(['resolvedContext' => $folioScope]);
+$replacementWarning = $replacementWarningController->actionQueryFeedbackReplacement($warningFeedbackId);
+replacementAssert(($replacementWarning['sql'] ?? null) === $replacementWarningSql, 'The warned replacement must return its own final SQL.');
+replacementAssert(count($replacementWarning['warnings'] ?? []) === 1, 'A replacement generation must receive its own literal warning.');
+replacementAssert(($replacementWarningRecorder->calls[0]['sql'] ?? null) === $replacementWarningSql, 'Replacement warning validation must use the public final SQL.');
+replacementAssert(($replacementWarningController->reviewRecorder->records[0]['confidenceEvidence']['literalValueWarning'] ?? null) === ['count' => 1], 'Replacement evidence must persist its warning count.');
+
+$replacementWarningController->replacementResult['sql'] = $folioRejectedSql;
+Yii::$app->user->setIdentity(new QueryReplacementIdentity(17));
+Yii::$app->request->setBodyParams(['resolvedContext' => $folioScope]);
+$repeatedRejectedReplacement = $replacementWarningController->actionQueryFeedbackReplacement($warningFeedbackId);
+replacementAssert(($repeatedRejectedReplacement['errorType'] ?? null) === 'sql_generation_failed', 'A replacement retry must still reject the original SQL fingerprint.');
+replacementAssert(count($replacementWarningRecorder->calls) === 1, 'Rejected repeated SQL must not run the literal warning validator.');
 
 echo "FolioQueryController query replacement test passed\n";
 }

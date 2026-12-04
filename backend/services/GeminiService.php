@@ -759,6 +759,7 @@ class GeminiService
                             [
                                 'finalSql' => $compiledFallback['sql'] ?? null,
                                 'repairAttempts' => (int)($outcome['repairAttempts'] ?? 0),
+                                'compiledRoiFallback' => true,
                             ]
                         )
                     );
@@ -6813,6 +6814,7 @@ PROMPT;
             ? $freshResult['_askEvidence']
             : [];
         unset($previousEvidence['validationStatus']);
+        unset($previousEvidence['compiledRoiFallback']);
 
         return self::withAskEvidence($freshResult, array_merge(
             $previousEvidence,

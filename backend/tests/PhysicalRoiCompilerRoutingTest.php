@@ -168,8 +168,10 @@ Yii::$app = (object)['params' => [
 require_once __DIR__ . '/../exceptions/PolicyViolationException.php';
 require_once __DIR__ . '/../services/QueryFamilyContractService.php';
 require_once __DIR__ . '/../services/GeminiService.php';
+require_once __DIR__ . '/../services/LiteralValueWarningService.php';
 
 use app\services\GeminiService;
+use app\services\LiteralValueWarningService;
 use yii\httpclient\TestTransport;
 
 function routingAssertSame($expected, $actual, string $message): void
@@ -224,15 +226,45 @@ routingAssertSame(3, $defaultRoute['requestCount'], 'The default route must cons
 
 $v2 = runRoutingScenario(true);
 routingAssertSame('physical_roi_v2', $v2['compilerVersion'] ?? null, 'The enabled route must use v2.');
+routingAssertSame(true, $v2['_askEvidence']['compiledRoiFallback'] ?? null, 'A compiled v2 ROI fallback must carry its private route marker.');
 routingAssertContains('orders.pieces__t', $v2['sql'] ?? '', 'The enabled route must include exact linkage.');
 routingAssertSame(3, $v2['requestCount'], 'The enabled route must consume the initial candidate and two repairs.');
 routingAssertSame(4, count($v2['reportDisclosures'] ?? []), 'The v2 compiler disclosures must survive response decoration.');
 routingAssertContains('physical copies purchased', strtolower(checklistLabels($v2)), 'The v2 checklist must describe physical-copy measures.');
 
 $legacy = runRoutingScenario(false);
+routingAssertSame(true, $legacy['_askEvidence']['compiledRoiFallback'] ?? null, 'A compiled legacy ROI fallback must carry its private route marker.');
 routingAssertSame(false, isset($legacy['compilerVersion']), 'The rollback route must retain the legacy result.');
 routingAssertContains('WITH spend_by_instance AS', $legacy['sql'] ?? '', 'Rollback must use the existing compiler.');
 routingAssertSame(3, $legacy['requestCount'], 'The rollback route must consume the initial candidate and two repairs.');
 routingAssertContains('purchase count', strtolower(checklistLabels($legacy)), 'Rollback must retain the legacy measure checklist.');
 routingAssertSame(false, strpos(strtolower(checklistLabels($legacy)), 'physical copies purchased') !== false, 'Rollback must not use v2 physical-copy requirements.');
+
+$mergeFreshEvidence = new ReflectionMethod(GeminiService::class, 'withFreshGenerationEvidence');
+$mergeFreshEvidence->setAccessible(true);
+$freshSql = "SELECT pl.id FROM orders.po_line__t pl WHERE pl.order_format = 'Ongoing'";
+$freshCandidate = $mergeFreshEvidence->invoke(null, [
+    'sql' => $freshSql,
+    'dataSource' => 'folio',
+    'mode' => 'exploratory',
+    'route' => 'exploratory_legacy_freeform',
+    'routeReason' => 'unsupported_query_family',
+    'generationProvenance' => 'ai_built',
+    '_askEvidence' => [],
+], [
+    'compiledRoiFallback' => true,
+    'validationStatus' => 'rejected',
+    'initialSql' => 'SELECT broken FROM orders.po_line__t',
+]);
+routingAssertSame(false, isset($freshCandidate['_askEvidence']['compiledRoiFallback']), 'Fresh SQL must not inherit the rejected compiled candidate marker.');
+$freshTables = ['orders.po_line__t' => [
+    'sampleValues' => ['order_format' => ['Print']],
+    'sampleComplete' => ['order_format' => true],
+]];
+$freshWarningService = new LiteralValueWarningService(null, function () use ($freshTables) { return $freshTables; });
+$freshEvidence = ['generatedSql' => $freshSql, 'confidenceEvidence' => []];
+$freshWarningService->appendAskWarnings($freshCandidate, $freshEvidence, true, false);
+routingAssertSame(1, count($freshCandidate['warnings'] ?? []), 'Fresh AI SQL with a missing literal must warn after replacing a compiled seed.');
+routingAssertContains("'Ongoing' for order format", $freshCandidate['warnings'][0], 'The fresh candidate warning must identify its absent literal and column.');
+routingAssertSame(['count' => 1], $freshEvidence['confidenceEvidence']['literalValueWarning'] ?? null, 'The fresh candidate warning must persist its marker.');
 }
