@@ -1928,6 +1928,9 @@ class FolioSchemaService
         if (!is_array($data) || !isset($data['tables']) || !is_array($data['tables'])) {
             return null;
         }
+        foreach ($data['tables'] as $table) {
+            if (!is_array($table)) return null;
+        }
         return $data;
     }
 

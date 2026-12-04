@@ -126,6 +126,12 @@ final class Ask008aFixtureCommand
         return [];
     }
 
+    public function execute()
+    {
+        $this->db->calls[$this->index]['operation'] = 'execute';
+        return 0;
+    }
+
     public function setRawSql($sql)
     {
         $this->sql = $sql;
@@ -217,6 +223,7 @@ function ask008aGenerate(Ask008aFixtureDb $db, string $path, array $columns, int
     $locationPath = $path . '.location-cache';
     $service = new DataPatternSamplingService($db, $path, $locationPath, $writer);
     $sampling = $service->sample($columns, $limit);
+    $sampling['diagnostics'] = array_merge($sampling['diagnostics'], $service->missingSampleDiagnostics($sampling));
     return $service->publish($sampling, [
         '_discovered_at' => date('c'),
         '_total' => 0,
@@ -306,6 +313,10 @@ file_put_contents($serviceArtifact, json_encode(['tables' => [
 ask008aCase('DISTINCT limit, completeness flips, exact values, configured pairs, and privacy exclusions', function () use ($db, $serviceArtifact, $serviceColumns, $poLineTable, $purchaseOrderTable, $otherTable) {
     $result = ask008aGenerate($db, $serviceArtifact, $serviceColumns);
     $tables = ask008aReadJson($serviceArtifact)['tables'];
+    ask008aAssert($db->calls[0]['sql'] === 'SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY'
+        && $db->calls[0]['operation'] === 'execute', 'The first sampling-related DB command must set the session read-only.');
+    ask008aAssert(count(array_filter($db->calls, function ($call) { return $call['sql'] === 'SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY'; })) === 1,
+        'Read-only mode should be set once for this sampling session.');
     ask008aAssert($tables[$poLineTable]['sampleComplete']['payment_status'] === false, '26 values must mark the 25-value sample truncated.');
     ask008aAssert(count($tables[$poLineTable]['sampleValues']['payment_status']) === 25, 'Only 25 payment statuses should be stored.');
     ask008aAssert(!in_array('payment-25', $tables[$poLineTable]['sampleValues']['payment_status'], true), 'The sentinel value must be dropped.');
@@ -348,15 +359,17 @@ ask008aCase('DISTINCT limit, completeness flips, exact values, configured pairs,
 
     $policyDb = new Ask008aFixtureDb();
     $policyService = new DataPatternSamplingService($policyDb, $serviceArtifact . '.policy', $serviceArtifact . '.policy-location');
-    $policyService->sample(ask008aColumns(['users.departments__t' => ['status']]), 25);
+    $blocked = $policyService->sample(ask008aColumns(['users.departments__t' => ['status']]), 25);
     ask008aAssert($policyDb->calls === [], 'The shared LDP table policy must block users.departments__t before command creation.');
+    ask008aAssert((bool) array_filter($blocked['diagnostics'], function ($line) { return strpos($line, 'users.departments__t.status:') === 0; }), 'A blocked sampling statement must name its column in diagnostics.');
 
     $bracketDb = new Ask008aFixtureDb();
     $bracketTable = 'inventory.synthetic__t';
     $bracketDb->values[$bracketTable . '.[[status]]'] = ['{"synthetic":true}'];
     $bracketService = new DataPatternSamplingService($bracketDb, $serviceArtifact . '.bracket', $serviceArtifact . '.bracket-location');
     $bracketService->sample(ask008aColumns([$bracketTable => ['[[status]]']]), 25);
-    ask008aAssert(count($bracketDb->calls) === 1 && strpos($bracketDb->calls[0]['sql'], '"[[status]]"') !== false,
+    ask008aAssert(count($bracketDb->calls) === 2 && $bracketDb->calls[0]['sql'] === 'SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY'
+        && strpos($bracketDb->calls[1]['sql'], '"[[status]]"') !== false,
         'setRawSql must keep a bracketed identifier intact in the final command text.');
 
     $emptyGuidancePath = $serviceArtifact . '.empty-guidance';
@@ -464,9 +477,33 @@ ask008aCase('curated hints, discovery failure, atomic failures, and destination 
     ask008aAssert(file_get_contents($path) === $oldBytes && filemtime($path) === $oldTime, 'Whole-discovery failure must preserve the artifact and timestamp.');
 
     $baselinePath = $root . '/data/clean-rebuild.json';
-    ask008aGenerate($db, $baselinePath, $columns);
+    $baselineResult = ask008aGenerate($db, $baselinePath, $columns);
     $baseline = ask008aReadJson($baselinePath)['tables']['circulation.audit_loan__t']['preferredApproach'];
     ask008aAssert(in_array('PREFERRED for all circulation counts and statistics. One row per loan action.', $baseline, true), 'A clean rebuild must include the baseline audit-loan approach.');
+    ask008aAssert((bool) array_filter($baselineResult['diagnostics'], function ($line) use ($poLineTable) {
+        return strpos($line, $poLineTable . '.order_format: column missing') === 0;
+    }), 'A clean rebuild must diagnose a configured pair that is absent from discovery.');
+
+    $emptyPreferredPath = $root . '/data/empty-preferred.json';
+    file_put_contents($emptyPreferredPath, json_encode(['tables' => ['circulation.audit_loan__t' => ['preferredApproach' => []]]]));
+    ask008aGenerate($db, $emptyPreferredPath, $columns);
+    ask008aGenerate($db, $emptyPreferredPath, $columns);
+    $emptyPreferred = ask008aReadJson($emptyPreferredPath)['tables']['circulation.audit_loan__t']['preferredApproach'];
+    ask008aAssert($emptyPreferred === [], 'An explicit empty preferredApproach must survive repeated refreshes.');
+
+    $numericPath = $root . '/data/numeric-column.json';
+    $numericService = new DataPatternSamplingService($db, $numericPath, $numericPath . '.location-cache');
+    $numericService->publish([
+        'diagnostics' => [], 'eligibleNames' => [], 'discoveredNames' => [], 'discoveredTables' => [],
+        'jsonTextTables' => [], 'sampleResults' => [$poLineTable => ['0' => ['values' => ['synthetic value'], 'complete' => true]]],
+        'warnings' => [$poLineTable => ['0' => 'Synthetic numeric-column warning.']],
+    ], ['references' => []]);
+    $numericDecoded = json_decode(file_get_contents($numericPath));
+    $numericEntry = $numericDecoded->tables->{$poLineTable};
+    ask008aAssert(is_object($numericEntry->sampleValues) && is_object($numericEntry->sampleComplete)
+        && is_object($numericEntry->columnWarnings), 'Numeric-only column-name maps must encode as JSON objects.');
+    ask008aAssert(is_array($numericEntry->sampleValues->{'0'}) && $numericEntry->sampleValues->{'0'} === ['synthetic value'],
+        'The sample value list under a numeric column name must remain a JSON array.');
 
     $publishFailure = $root . '/data/publish-failure.json';
     file_put_contents($publishFailure, json_encode(['tables' => []]));
@@ -535,7 +572,9 @@ ask008aCase('command aliases, fresh-run skip, forced location refresh, show stat
     $show->actionShow();
     ask008aAssert(strpos($show->output, 'payment_status (truncated)') !== false && strpos($show->output, 'unknown_value (unknown)') !== false, 'show must print truncated and unknown statuses.');
 
-    $stalePatterns = json_encode(['_discovered_at' => date('c', time() - 90000), 'tables' => []]);
+    $stalePatterns = json_encode(['_discovered_at' => date('c', time() - 90000), 'tables' => [
+        $poLineTable => ['sampleValues' => ['order_format' => ['synthetic old format']]],
+    ]]);
     $oldLocation = json_encode(['_discovered_at' => 'synthetic old location cache', 'references' => []]);
     file_put_contents($patternPath, $stalePatterns);
     file_put_contents($locationPath, $oldLocation);
@@ -548,6 +587,10 @@ ask008aCase('command aliases, fresh-run skip, forced location refresh, show stat
     $failedLocation->force = true;
     ask008aAssert($failedLocation->actionGenerate() !== ExitCode::OK, 'A failed location refresh must fail generation.');
     ask008aAssert(strpos($failedLocation->errors, $poLineTable . '.payment_status:') !== false, 'Scan diagnostics must be printed even when a later location query fails.');
+    $missingPosition = strpos($failedLocation->errors, $poLineTable . '.order_format: column missing');
+    $locationErrorPosition = strpos($failedLocation->errors, 'Synthetic location query failure.');
+    ask008aAssert($missingPosition !== false && $locationErrorPosition !== false && $missingPosition < $locationErrorPosition,
+        'A missing previously sampled column must be printed before a later location failure.');
     clearstatcache(true, $patternPath);
     clearstatcache(true, $locationPath);
     ask008aAssert(file_get_contents($patternPath) === $stalePatterns && filemtime($patternPath) === $oldPatternsTime, 'Failed location refresh must preserve data_patterns.json bytes and timestamp.');
@@ -586,7 +629,7 @@ ask008aCase('command aliases, fresh-run skip, forced location refresh, show stat
     $largeLimit = $app->runAction('data-patterns/generate', ['sampleLimit' => '1001', 'force' => true]);
     ask008aAssert($largeLimit === ExitCode::OK && end($db->limits) === 1002, 'A positive sampleLimit above 1000 must be accepted and bind its increment.');
 
-    $corruptCommandBytes = json_encode(['_discovered_at' => date('c'), 'tables' => 'bad']);
+    $corruptCommandBytes = json_encode(['_discovered_at' => date('c'), 'tables' => [$poLineTable => 'bad']]);
     file_put_contents($patternPath, $corruptCommandBytes);
     $validLocationBytes = file_get_contents($locationPath);
     $corruptCommandTime = filemtime($patternPath);
@@ -666,6 +709,12 @@ ask008aCase('command aliases, fresh-run skip, forced location refresh, show stat
     file_put_contents($patternPath, json_encode(['tables' => 'bad']));
     ask008aAssert(FolioSchemaService::loadDataPatterns() === [], 'Non-array tables must load as empty guidance.');
     $assertEmptyPrompt('Non-array tables');
+    file_put_contents($patternPath, json_encode(['tables' => [$poLineTable => 'bad']]));
+    ask008aAssert(FolioSchemaService::loadDataPatterns() === [], 'A non-array table entry must load as empty guidance.');
+    $assertEmptyPrompt('Non-array table entry');
+    $badEntryShow = new Ask008aTestController('data-patterns', $app);
+    ask008aAssert($badEntryShow->actionShow() !== ExitCode::OK && strpos($badEntryShow->errors, 'Failed to parse') !== false,
+        'show must report a non-array table entry as malformed.');
     $sampleList = array_map(function ($i) { return 'ASK008A_RAW_' . $i; }, range(0, 19));
     file_put_contents($patternPath, json_encode(['tables' => [
         $poLineTable => ['sampleValues' => ['payment_status' => $sampleList], 'sampleComplete' => ['payment_status' => true]],

@@ -18,6 +18,7 @@ class DataPatternSamplingService
     ];
 
     private $db, $patternsPath, $locationPath, $writeTempFile;
+    private $readOnlyConfigured = false;
 
     public function __construct($db, string $patternsPath, string $locationPath, ?callable $writeTempFile = null)
     {
@@ -49,6 +50,7 @@ class DataPatternSamplingService
         $jsonTextTables = $this->findJsonTextColumns($allColumns, $diagnostics);
         $eligibleNames = [];
         $discoveredNames = [];
+        $discoveredTables = [];
         $sampleResults = [];
         $warnings = [];
         $priorityTables = $this->priorityTables();
@@ -69,6 +71,7 @@ class DataPatternSamplingService
             $eligible = $this->eligibleNames($tableName);
             $eligibleNames[$tableName] = $eligible;
             $columns = isset($allColumns[$tableName]) && is_array($allColumns[$tableName]) ? $allColumns[$tableName] : [];
+            if (array_key_exists($tableName, $allColumns) && is_array($allColumns[$tableName])) $discoveredTables[$tableName] = true;
             if (!$columns) continue;
             $tableSql = $this->quoteTable($tableName);
 
@@ -97,6 +100,7 @@ class DataPatternSamplingService
             'diagnostics' => $diagnostics,
             'eligibleNames' => $eligibleNames,
             'discoveredNames' => $discoveredNames,
+            'discoveredTables' => $discoveredTables,
             'jsonTextTables' => $jsonTextTables,
             'sampleResults' => $sampleResults,
             'warnings' => $warnings,
@@ -108,6 +112,12 @@ class DataPatternSamplingService
         $merged = $this->mergePatterns($sampling);
         $patterns = $merged['patterns'];
         $sampledColumns = array_sum(array_map('count', $sampling['sampleResults']));
+        foreach ($patterns as &$info) {
+            foreach (['sampleValues', 'sampleComplete', 'columnWarnings'] as $key) {
+                if (isset($info[$key])) $info[$key] = (object)$info[$key];
+            }
+        }
+        unset($info);
         $patternOutput = [
             '_note' => 'Auto-generated column type warnings and sample values for AI prompt context. Edit preferredApproach entries manually.',
             '_discovered_at' => date('c'),
@@ -134,6 +144,33 @@ class DataPatternSamplingService
     public static function publishJson(string $path, array $output): void
     {
         self::publishFiles([$path => self::encode($output, basename($path))]);
+    }
+
+    public function missingSampleDiagnostics(array $sampling): array
+    {
+        $expectedNames = [];
+        foreach (self::ADDITIONAL_SAMPLE_COLUMNS as $tableName => $columns) {
+            foreach ($columns as $columnName) $expectedNames[$tableName][$columnName] = true;
+        }
+
+        foreach ($this->loadExistingPatterns() as $tableName => $info) {
+            foreach (['sampleValues', 'sampleComplete'] as $key) {
+                foreach (array_keys(is_array($info[$key] ?? null) ? $info[$key] : []) as $columnName) {
+                    $expectedNames[$tableName][$columnName] = true;
+                }
+            }
+        }
+
+        $diagnostics = [];
+        foreach ($expectedNames as $tableName => $columns) {
+            foreach ($columns as $columnName => $_) {
+                if (!isset($sampling['eligibleNames'][$tableName][$columnName])
+                    || isset($sampling['discoveredNames'][$tableName][$columnName])) continue;
+                $kind = isset($sampling['discoveredTables'][$tableName]) ? 'column' : 'table';
+                $diagnostics[] = $tableName . '.' . $columnName . ': ' . $kind . ' missing from discovery';
+            }
+        }
+        return $diagnostics;
     }
 
     private function findJsonTextColumns(array $allColumns, array &$diagnostics): array
@@ -174,7 +211,11 @@ class DataPatternSamplingService
 
     private function samplingCommand(string $sql)
     {
-        SqlBuilderService::validateTablePolicy($sql);
+        LdpSqlPolicyService::validate($sql);
+        if (!$this->readOnlyConfigured) {
+            $this->db->createCommand('SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY')->execute();
+            $this->readOnlyConfigured = true;
+        }
         $command = $this->db->createCommand();
         $command->setRawSql($sql);
         return $command;
@@ -209,21 +250,12 @@ class DataPatternSamplingService
     private function mergePatterns(array $sampling): array
     {
         $patterns = $this->loadExistingPatterns();
-        $previousNames = [];
         foreach ($patterns as $tableName => &$info) {
-            if (!is_array($info)) throw new \RuntimeException('Invalid pattern entry for ' . $tableName . '; data_patterns.json was left unchanged.');
-            $previousNames[$tableName] = array_unique(array_merge(array_keys(is_array($info['sampleValues'] ?? null) ? $info['sampleValues'] : []), array_keys(is_array($info['sampleComplete'] ?? null) ? $info['sampleComplete'] : []), self::ADDITIONAL_SAMPLE_COLUMNS[$tableName] ?? []));
             unset($info['sampleComplete']);
         }
         unset($info);
 
         $diagnostics = $sampling['diagnostics'];
-        foreach ($sampling['eligibleNames'] as $tableName => $eligible) {
-            foreach ($previousNames[$tableName] ?? [] as $columnName) {
-                if (isset($eligible[$columnName]) && !isset($sampling['discoveredNames'][$tableName][$columnName]))
-                    $diagnostics[] = $tableName . '.' . $columnName . ': column missing from discovery';
-            }
-        }
 
         foreach ($sampling['sampleResults'] as $tableName => $columns) {
             foreach ($columns as $columnName => $result) {
@@ -254,7 +286,7 @@ class DataPatternSamplingService
             }
         }
         foreach ($patterns as $tableName => &$info) {
-            foreach (['sampleValues', 'sampleComplete', 'columnWarnings', 'preferredApproach'] as $key) if (empty($info[$key])) unset($info[$key]);
+            foreach (['sampleValues', 'sampleComplete', 'columnWarnings'] as $key) if (empty($info[$key])) unset($info[$key]);
             if (!$info) unset($patterns[$tableName]);
         }
         unset($info);

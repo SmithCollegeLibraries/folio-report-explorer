@@ -80,11 +80,13 @@ class DataPatternsController extends Controller
             foreach ($sampling['diagnostics'] as $diagnostic) {
                 $this->stderr($diagnostic . "\n");
             }
-            $locationOutput = $this->buildLocationReferenceCache($db);
-            $result = $service->publish($sampling, $locationOutput);
-            foreach (array_slice($result['diagnostics'], count($sampling['diagnostics'])) as $diagnostic) {
+            $missingDiagnostics = $service->missingSampleDiagnostics($sampling);
+            foreach ($missingDiagnostics as $diagnostic) {
                 $this->stderr($diagnostic . "\n");
             }
+            $sampling['diagnostics'] = array_merge($sampling['diagnostics'], $missingDiagnostics);
+            $locationOutput = $this->buildLocationReferenceCache($db);
+            $result = $service->publish($sampling, $locationOutput);
         } catch (\Throwable $error) {
             $this->stderr($error->getMessage() . "\n");
             return ExitCode::UNSPECIFIED_ERROR;
