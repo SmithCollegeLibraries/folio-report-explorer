@@ -244,6 +244,89 @@ assertQueryMemory(
     'Weak interactions may rank an otherwise compatible AI-built result only in the neutral example tier.'
 );
 
+$warnedExamples = QueryMemoryService::selectAiExamples($exampleRequest, [
+    memoryCandidate(['id' => 'warned-unrated', 'resultAccuracy' => null, 'literalValueWarning' => true]),
+    memoryCandidate(['id' => 'warned-unsure', 'resultAccuracy' => 'unsure', 'literalValueWarning' => true]),
+    memoryCandidate(['id' => 'unwarned-sibling', 'resultAccuracy' => null]),
+]);
+assertQueryMemory(
+    array_column($warnedExamples, 'id') === ['unwarned-sibling']
+        && ($warnedExamples[0]['rankTier'] ?? null) === 'neutral_success',
+    'Warned unrated and unsure generations must be excluded while an unwarned sibling remains a neutral example.'
+);
+
+$warnedDirect = memoryCandidate([
+    'id' => 'warned-direct',
+    'resultAccuracy' => 'accurate',
+    'accurateFeedbackUserIds' => [17],
+    'literalValueWarning' => true,
+]);
+$unwarnedDirect = memoryCandidate(['id' => 'unwarned-direct', 'resultAccuracy' => 'accurate']);
+$warnedDirectMatch = QueryMemoryService::findDirectReuse($directRequest, [$warnedDirect, $unwarnedDirect]);
+assertQueryMemory(
+    ($warnedDirectMatch['id'] ?? null) === 'unwarned-direct',
+    'Same-user accurate feedback must not directly reuse a warned generation when an unwarned sibling is eligible.'
+);
+
+$warnedApprovalExamples = QueryMemoryService::selectAiExamples($exampleRequest, [
+    memoryCandidate([
+        'id' => 'warned-admin-approved',
+        'resultAccuracy' => 'accurate',
+        'accurateFeedbackUserIds' => [22],
+        'adminReuseApprovedAt' => '2026-08-26 12:00:00',
+        'literalValueWarning' => true,
+    ]),
+    memoryCandidate([
+        'id' => 'warned-unsure-timestamp',
+        'resultAccuracy' => 'unsure',
+        'adminReuseApprovedAt' => '2026-08-26 12:00:00',
+        'literalValueWarning' => true,
+    ]),
+    memoryCandidate([
+        'id' => 'warned-unrated-timestamp',
+        'resultAccuracy' => null,
+        'adminReuseApprovedAt' => '2026-08-26 12:00:00',
+        'literalValueWarning' => true,
+    ]),
+    memoryCandidate([
+        'id' => 'warned-other-user-accurate',
+        'resultAccuracy' => 'accurate',
+        'userId' => 22,
+        'accurateFeedbackUserIds' => [22],
+        'literalValueWarning' => true,
+    ]),
+]);
+assertQueryMemory(
+    array_column($warnedApprovalExamples, 'id') === ['warned-admin-approved']
+        && ($warnedApprovalExamples[0]['rankTier'] ?? null) === 'administrator_approved',
+    'Only accurate feedback with administrator approval may override a literal-value warning for examples.'
+);
+$warnedApprovedDirect = QueryMemoryService::findDirectReuse($directRequest, [memoryCandidate([
+    'id' => 'warned-admin-approved-direct',
+    'resultAccuracy' => 'accurate',
+    'userId' => 22,
+    'accurateFeedbackUserIds' => [22],
+    'adminReuseApprovedAt' => '2026-08-26 12:00:00',
+    'literalValueWarning' => true,
+])]);
+assertQueryMemory(
+    ($warnedApprovedDirect['reuseTrust'] ?? null) === 'administrator_approved',
+    'Accurate administrator approval may override a literal-value warning for direct reuse.'
+);
+foreach ([
+    ['resultAccuracy' => 'unsure', 'adminReuseApprovedAt' => '2026-08-26 12:00:00'],
+    ['resultAccuracy' => null, 'adminReuseApprovedAt' => '2026-08-26 12:00:00'],
+    ['resultAccuracy' => 'accurate', 'userId' => 22, 'accurateFeedbackUserIds' => [22]],
+] as $warningTrustCase) {
+    assertQueryMemory(
+        QueryMemoryService::findDirectReuse($directRequest, [memoryCandidate(array_merge(
+            ['literalValueWarning' => true],
+            $warningTrustCase
+        ))]) === null,
+        'A warned generation without accurate administrator approval must not be directly reused.'
+    );
+}
+
 $limitedExamples = QueryMemoryService::selectAiExamples($exampleRequest, [
     memoryCandidate(['id' => 'one', 'generationProvenance' => 'verified_pattern', 'question' => str_repeat('a', 80)]),
     memoryCandidate(['id' => 'two', 'generationProvenance' => 'verified_pattern', 'question' => str_repeat('b', 80)]),

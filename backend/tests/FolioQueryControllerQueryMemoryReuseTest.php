@@ -431,6 +431,289 @@ function invokeReuseEndpoint(string $prompt, array $scope = ['campus' => 'Smith 
     return (new FolioQueryController('folio-query', Yii::$app))->actionQueryReuseCandidate();
 }
 
+function insertFolioMemoryJob($db, string $jobId, string $sql, string $question): void
+{
+    $db->createCommand()->insert('query_jobs', [
+        'id' => $jobId,
+        'user_id' => 17,
+        'status' => 'completed',
+        'source' => 'nl',
+        'data_source' => 'folio',
+        'sql_text' => $sql,
+        'sql_hash' => hash('sha256', $sql),
+        'name' => $question,
+        'metadata' => json_encode(['originalPrompt' => $question, 'resolvedContext' => []]),
+        'row_count' => 1,
+        'execution_time_ms' => 1,
+        'created_at' => '2026-08-26 11:00:00',
+        'completed_at' => '2026-08-26 11:00:01',
+    ])->execute();
+}
+
+function insertFolioMemoryGeneration(
+    AdministratorReviewService $service,
+    string $jobId,
+    string $question,
+    string $sql,
+    array $confidenceEvidence,
+    ?string $parentGenerationId = null,
+    ?array $schemaMetadata = null
+): array {
+    $schemaMetadata = $schemaMetadata ?? FolioSchemaService::getMetadata();
+    $schemaMetadata = [
+        'version' => $schemaMetadata['version'] ?? $schemaMetadata['scraped_at'] ?? 'synthetic-schema-v1',
+        'contextHash' => $schemaMetadata['contextHash'] ?? 'synthetic-query-memory-context',
+    ];
+    return $service->recordGeneration([
+        'userId' => 17,
+        'queryJobId' => $jobId,
+        'parentGenerationId' => $parentGenerationId,
+        'originalQuestion' => $question,
+        'responseMode' => 'exploratory',
+        'executionMode' => 'exploratory',
+        'route' => 'gemini',
+        'routeReason' => 'query_execution',
+        'validationStatus' => 'validated',
+        'generatedSql' => $sql,
+        'confidenceEvidence' => $confidenceEvidence,
+        'provenance' => ['generationProvenance' => 'ai_built', 'schemaMetadata' => $schemaMetadata],
+        'reviewRequired' => false,
+        'reviewReasons' => [],
+    ]);
+}
+
+$markerCases = [
+    ['count-one', '{"literalValueWarning":{"count":1}}', true],
+    ['count-two', '{"literalValueWarning":{"count":2}}', true],
+    ['empty', '{}', false],
+    ['invalid-json', 'not-json', false],
+    ['missing-count', '{"literalValueWarning":{}}', false],
+    ['string-count', '{"literalValueWarning":{"count":"1"}}', false],
+    ['boolean-count', '{"literalValueWarning":{"count":true}}', false],
+    ['float-count', '{"literalValueWarning":{"count":1.5}}', false],
+    ['zero-count', '{"literalValueWarning":{"count":0}}', false],
+    ['negative-count', '{"literalValueWarning":{"count":-1}}', false],
+    ['non-array-marker', '{"literalValueWarning":"warning"}', false],
+];
+$markerCandidates = [];
+$markerJobs = [];
+$markerSql = 'SELECT COUNT(*) FROM circulation.audit_loan__t';
+foreach ($markerCases as $case) {
+    [$label, $evidenceJson] = $case;
+    $jobId = 'job-marker-' . $label;
+    $generationId = 'generation-marker-' . $label;
+    $markerCandidates[] = [
+        'jobId' => $jobId,
+        'question' => 'Synthetic marker parsing question',
+        'sql' => $markerSql,
+        'dataSource' => 'folio',
+    ];
+    $markerJobs[] = ['id' => $jobId, 'metadata' => '{"resolvedContext":[]}'];
+    $db->createCommand()->insert('ai_report_generations', [
+        'id' => $generationId,
+        'conversation_id' => 'conversation-' . $label,
+        'query_job_id' => $jobId,
+        'user_id' => 17,
+        'prompt_fingerprint' => substr(hash('sha256', $label), 0, 16),
+        'original_question' => 'Synthetic marker parsing question',
+        'generated_sql' => $markerSql,
+        'sql_hash' => hash('sha256', $markerSql),
+        'confidence_evidence_json' => $evidenceJson,
+        'provenance_json' => json_encode([
+            'generationProvenance' => 'ai_built',
+            'schemaMetadata' => ['version' => 'synthetic-schema-v1', 'contextHash' => 'synthetic-context'],
+        ]),
+        'review_reasons_json' => '[]',
+        'created_at' => '2026-08-26 11:00:00',
+        'updated_at' => '2026-08-26 11:00:00',
+    ])->execute();
+}
+$markerHydrated = QueryMemoryService::hydrateCandidates($markerCandidates, $markerJobs);
+foreach ($markerCases as $index => $case) {
+    queryMemoryReuseAssert(
+        ($markerHydrated[$index]['literalValueWarning'] ?? null) === $case[2],
+        'Hydration must flag only literal warning markers with a PHP integer count of at least one: ' . $case[0]
+    );
+}
+
+$lineageQuestion = 'Synthetic literal warning lineage question';
+$lineageSql = 'SELECT COUNT(*) FROM circulation.audit_loan__t';
+$lineageEditedSql = 'SELECT COUNT(*) FROM circulation.audit_loan__t WHERE loan.date_created > \'2026-01-01\'';
+$lineageSourceJob = 'job-warning-lineage-source';
+insertFolioMemoryJob($db, $lineageSourceJob, $lineageSql, $lineageQuestion);
+$lineageSource = insertFolioMemoryGeneration(
+    $service,
+    $lineageSourceJob,
+    $lineageQuestion,
+    $lineageSql,
+    ['literalValueWarning' => ['count' => 1]]
+);
+$execution = $service->resolveExecutionGeneration($lineageSource['generationId'], 17, $lineageSql);
+$executionJob = 'job-warning-lineage-execution';
+insertFolioMemoryJob($db, $executionJob, $lineageSql, $lineageQuestion);
+$service->linkExecutionGeneration($execution['generation'], $executionJob, $execution['provenanceGeneration']);
+$editedExecution = $service->resolveExecutionGeneration($lineageSource['generationId'], 17, $lineageEditedSql);
+$editedJob = 'job-warning-lineage-edited';
+insertFolioMemoryJob($db, $editedJob, $lineageEditedSql, $lineageQuestion);
+$service->linkExecutionGeneration($editedExecution['generation'], $editedJob, $editedExecution['provenanceGeneration']);
+$trustedReuse = $service->createTrustedReuseChild(
+    $lineageSource['generationId'],
+    17,
+    $lineageQuestion,
+    $lineageSql,
+    false,
+    'administrator_approved'
+);
+$trustedReuseJob = 'job-warning-lineage-trusted-reuse';
+insertFolioMemoryJob($db, $trustedReuseJob, $lineageSql, $lineageQuestion);
+$service->linkExecutionGeneration($trustedReuse['generation'], $trustedReuseJob, $trustedReuse['provenanceGeneration']);
+
+$cleanReplacementJob = 'job-warning-clean-replacement';
+insertFolioMemoryJob($db, $cleanReplacementJob, $lineageSql, $lineageQuestion);
+$cleanReplacement = insertFolioMemoryGeneration(
+    $service,
+    $cleanReplacementJob,
+    $lineageQuestion,
+    $lineageSql,
+    [],
+    $lineageSource['generationId']
+);
+$warnedReplacementJob = 'job-warning-marked-replacement';
+insertFolioMemoryJob($db, $warnedReplacementJob, $lineageSql, $lineageQuestion);
+$warnedReplacement = insertFolioMemoryGeneration(
+    $service,
+    $warnedReplacementJob,
+    $lineageQuestion,
+    $lineageSql,
+    ['literalValueWarning' => ['count' => 2]],
+    $lineageSource['generationId']
+);
+$missingGenerationJob = 'job-warning-no-generation';
+insertFolioMemoryJob($db, $missingGenerationJob, $lineageSql, 'Synthetic completed job without a generation');
+
+$lineageJobIds = [
+    $lineageSourceJob,
+    $executionJob,
+    $editedJob,
+    $trustedReuseJob,
+    $cleanReplacementJob,
+    $warnedReplacementJob,
+];
+$lineageJobs = (new yii\db\Query())->from('query_jobs')->where(['id' => $lineageJobIds])->all($db);
+$lineageCandidates = [];
+foreach ([
+    [$lineageSourceJob, $lineageSql],
+    [$executionJob, $lineageSql],
+    [$editedJob, $lineageEditedSql],
+    [$trustedReuseJob, $lineageSql],
+    [$cleanReplacementJob, $lineageSql],
+    [$warnedReplacementJob, $lineageSql],
+] as $job) {
+    $lineageCandidates[] = [
+        'jobId' => $job[0],
+        'question' => $lineageQuestion,
+        'sql' => $job[1],
+        'dataSource' => 'folio',
+    ];
+}
+$lineageHydrated = QueryMemoryService::hydrateCandidates($lineageCandidates, $lineageJobs);
+foreach (array_slice($lineageHydrated, 0, 4) as $candidate) {
+    queryMemoryReuseAssert(!empty($candidate['literalValueWarning']), 'Job-linked execution, edit, and trusted-reuse children must inherit the warning marker.');
+}
+queryMemoryReuseAssert(
+    empty($lineageHydrated[4]['literalValueWarning']) && !empty($lineageHydrated[5]['literalValueWarning']),
+    'Replacement generations must use their own evidence rather than inherit the parent warning.'
+);
+$folioMetadata = FolioSchemaService::getMetadata();
+$lineageExamples = QueryMemoryService::selectAiExamples([
+    'question' => $lineageQuestion,
+    'dataSource' => 'folio',
+    'userId' => 17,
+    'schemaVersionFingerprint' => QueryMemoryService::schemaVersionFingerprint($folioMetadata),
+    'scopeFingerprint' => QueryMemoryService::scopeFingerprint('folio', []),
+], $lineageHydrated);
+queryMemoryReuseAssert(
+    array_column($lineageExamples, 'id') === [$cleanReplacement['generationId']]
+        && ($lineageExamples[0]['rankTier'] ?? null) === 'neutral_success',
+    'A clean replacement of a warned parent must remain eligible as a neutral example.'
+);
+$storedFolioExamples = QueryMemoryService::selectAiExamplesFromStorage([
+    'question' => $lineageQuestion,
+    'dataSource' => 'folio',
+    'authorizedScope' => [],
+]);
+queryMemoryReuseAssert(
+    array_column($storedFolioExamples, 'id') === [$cleanReplacement['generationId']],
+    'Storage selection must return the unwarned FOLIO replacement only and skip a completed job without a generation.'
+);
+
+$sharedApprovalSql = 'SELECT COUNT(*) FROM circulation.audit_loan__t';
+$sharedSchema = [
+    'version' => $folioMetadata['version'] ?? $folioMetadata['scraped_at'] ?? 'synthetic-schema-v1',
+    'contextHash' => 'synthetic-shared-approval-context',
+];
+$warnedSiblingJob = 'job-warning-sibling-candidate';
+$approvedSiblingJob = 'job-warning-sibling-approval';
+insertFolioMemoryJob($db, $warnedSiblingJob, $sharedApprovalSql, 'Synthetic sibling approval question');
+insertFolioMemoryJob($db, $approvedSiblingJob, $sharedApprovalSql, 'Synthetic sibling approval evidence');
+$warnedSibling = insertFolioMemoryGeneration(
+    $service,
+    $warnedSiblingJob,
+    'Synthetic sibling approval question',
+    $sharedApprovalSql,
+    ['literalValueWarning' => ['count' => 1]],
+    null,
+    $sharedSchema
+);
+$approvedSibling = insertFolioMemoryGeneration(
+    $service,
+    $approvedSiblingJob,
+    'Synthetic sibling approval evidence',
+    $sharedApprovalSql,
+    [],
+    null,
+    $sharedSchema
+);
+$sharedVersionFingerprint = QueryMemoryService::schemaVersionFingerprint($sharedSchema);
+$sharedScopeFingerprint = QueryMemoryService::scopeFingerprint('folio', []);
+$db->createCommand()->insert('ai_query_feedback', [
+    'user_id' => 22,
+    'generation_id' => $approvedSibling['generationId'],
+    'query_job_id' => $approvedSiblingJob,
+    'sql_hash' => hash('sha256', $sharedApprovalSql),
+    'result_accuracy' => 'accurate',
+    'direct_reuse_schema_fingerprint' => QueryMemoryService::directReuseSchemaFingerprint($sharedSchema),
+    'schema_version_fingerprint' => $sharedVersionFingerprint,
+    'scope_fingerprint' => $sharedScopeFingerprint,
+    'reuse_suppressed' => 0,
+    'admin_reuse_approved_at' => '2026-08-26 12:00:00',
+    'created_at' => '2026-08-26 12:00:00',
+])->execute();
+$approvalJobs = (new yii\db\Query())->from('query_jobs')->where(['id' => [$warnedSiblingJob, $approvedSiblingJob]])->all($db);
+$approvalCandidates = QueryMemoryService::hydrateCandidates([
+    ['jobId' => $warnedSiblingJob, 'question' => 'Synthetic sibling approval question', 'sql' => $sharedApprovalSql, 'dataSource' => 'folio'],
+    ['jobId' => $approvedSiblingJob, 'question' => 'Synthetic sibling approval evidence', 'sql' => $sharedApprovalSql, 'dataSource' => 'folio'],
+], $approvalJobs);
+$warnedSiblingCandidate = $approvalCandidates[0];
+queryMemoryReuseAssert(
+    !empty($warnedSiblingCandidate['literalValueWarning'])
+        && $warnedSiblingCandidate['resultAccuracy'] === 'accurate'
+        && !empty($warnedSiblingCandidate['adminReuseApprovedAt']),
+    'Accurate approval on a sibling generation with the same SQL, schema, and scope must hydrate onto the warned generation.'
+);
+$siblingApprovalReuse = QueryMemoryService::findDirectReuse([
+    'question' => 'Synthetic sibling approval question',
+    'dataSource' => 'folio',
+    'userId' => 17,
+    'directReuseSchemaFingerprint' => $warnedSiblingCandidate['directReuseSchemaFingerprint'],
+    'scopeFingerprint' => $sharedScopeFingerprint,
+], [$warnedSiblingCandidate]);
+queryMemoryReuseAssert(
+    ($siblingApprovalReuse['id'] ?? null) === $warnedSibling['generationId']
+        && ($siblingApprovalReuse['reuseTrust'] ?? null) === 'administrator_approved',
+    'A sibling generation approval must allow direct reuse of the warned generation with the same SQL, schema, and scope.'
+);
+
 $sameUserPrompt = 'Show ACRL categories for same-user memory';
 $sameUserSource = seedAiEndpointCandidate($service, $db, 'same', $sameUserPrompt, 17, 'accurate');
 $sameUserMatch = invokeReuseEndpoint($sameUserPrompt)['match'] ?? null;
