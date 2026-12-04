@@ -2265,7 +2265,7 @@ export default function Ask() {
             {nlResult.warnings && nlResult.warnings.length > 0 && (
               <div className="bg-yellow-50 border border-yellow-100 rounded-lg p-3 text-sm text-yellow-700">
                 {nlResult.warnings.map((w, i) => (
-                  <div key={i}>⚠ {w}</div>
+                  <div key={i} className="whitespace-pre-wrap">⚠ {w}</div>
                 ))}
               </div>
             )}

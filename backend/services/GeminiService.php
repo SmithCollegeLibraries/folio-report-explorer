@@ -2616,7 +2616,7 @@ GUIDANCE;
         );
     }
 
-    public static function isTwoLaneEnabled(): bool
+    private static function isTwoLaneEnabled(): bool
     {
         return !array_key_exists('nl2sqlTwoLaneEnabled', Yii::$app->params)
             || (bool)Yii::$app->params['nl2sqlTwoLaneEnabled'];

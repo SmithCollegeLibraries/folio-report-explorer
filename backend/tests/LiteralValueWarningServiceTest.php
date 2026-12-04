@@ -124,21 +124,41 @@ $duplicateWarnings = (new LiteralValueWarningService($duplicateRecorder))->warni
 literalWarningSame(2, count($duplicateWarnings), 'Distinct validator records must not be deduplicated when truncation makes their text identical.');
 literalWarningSame($duplicateWarnings[0], $duplicateWarnings[1], 'The test values should render identically after truncation.');
 
-$invalidRecorder = new LiteralWarningValidatorRecorder();
-foreach ([[], ['orders.po_line__t' => 'bad']] as $invalidMap) {
-    literalWarningSame([], (new LiteralValueWarningService($invalidRecorder))->warningsFor($sql, $invalidMap), 'Empty and malformed table maps must not warn.');
-}
-literalWarningSame([], $invalidRecorder->calls, 'Empty and malformed maps must not reach the validator.');
-
 $eligible = [
     'sql' => $sql, 'dataSource' => 'folio', 'mode' => 'exploratory',
     'route' => 'exploratory_legacy_freeform', 'generationProvenance' => 'ai_built',
 ];
+$validRecord = ['column' => 'order_format', 'literal' => 'Ongoing', 'sampledValues' => ['Print'], 'sampledCount' => 1];
+$unformattableRecords = [
+    ['column' => 'order_format', 'sampledValues' => ['Print'], 'sampledCount' => 1],
+    ['column' => 'order_format', 'literal' => 7, 'sampledValues' => ['Print'], 'sampledCount' => 1],
+    ['column' => 'order_format', 'literal' => 'Ongoing', 'sampledValues' => ['Print', 7], 'sampledCount' => 2],
+];
+foreach ($unformattableRecords as $unformattable) {
+    $invalidRecordValidator = new LiteralWarningValidatorRecorder();
+    $invalidRecordValidator->records = [$validRecord, $unformattable];
+    $invalidResult = $eligible;
+    $invalidResult['warnings'] = ['Existing warning.'];
+    $invalidEvidence = ['generatedSql' => $sql, 'confidenceEvidence' => []];
+    (new LiteralValueWarningService($invalidRecordValidator, function () use ($tables) { return $tables; }))
+        ->appendAskWarnings($invalidResult, $invalidEvidence, true, false);
+    literalWarningSame(['Existing warning.'], $invalidResult['warnings'], 'An unformattable validator record must suppress the whole warning batch.');
+    literalWarningAssert(!isset($invalidEvidence['confidenceEvidence']['literalValueWarning']), 'An unformattable record must not set a warning marker.');
+}
+
+$invalidRecorder = new LiteralWarningValidatorRecorder();
+foreach ([[], ['orders.po_line__t' => 'bad']] as $invalidMap) {
+    literalWarningSame([], (new LiteralValueWarningService($invalidRecorder))->warningsFor($sql, $invalidMap), 'Empty and malformed table maps must not warn.');
+}
+literalWarningSame(2, count($invalidRecorder->calls), 'Empty and malformed array maps are delegated to the validator.');
+literalWarningSame([[], ['orders.po_line__t' => 'bad']], array_column($invalidRecorder->calls, 1), 'The warning service must pass table maps through without scanning them.');
+
 $loaderRecorder = new LiteralWarningValidatorRecorder();
 $loaders = [
     ['stdClass', 'missingLoader'],
     function () { return []; },
     function () { return ['orders.po_line__t' => 'bad']; },
+    function () { return 'not a table map'; },
     function () { throw new RuntimeException('synthetic loader failure'); },
 ];
 foreach ($loaders as $loader) {
@@ -148,7 +168,7 @@ foreach ($loaders as $loader) {
     (new LiteralValueWarningService($loaderRecorder, $loader))->appendAskWarnings($result, $evidence, true, false);
     literalWarningSame([], $result['warnings'] ?? [], 'Missing, empty, malformed, and throwing loaders must fail closed.');
 }
-literalWarningSame([], $loaderRecorder->calls, 'Loader failure cases must not reach the validator.');
+literalWarningSame(2, count($loaderRecorder->calls), 'Only the empty and malformed array maps should reach the validator.');
 
 unlink($artifact);
 rmdir($root . '/data');

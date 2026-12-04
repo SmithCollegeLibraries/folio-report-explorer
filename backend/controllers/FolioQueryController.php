@@ -708,9 +708,7 @@ class FolioQueryController extends Controller
         if (!isset($result['sql'])) {
             return false;
         }
-        $params = is_array(Yii::$app->params ?? null) ? Yii::$app->params : [];
-        $twoLaneEnabled = !array_key_exists('nl2sqlTwoLaneEnabled', $params)
-            || (bool)$params['nl2sqlTwoLaneEnabled'];
+        $twoLaneEnabled = $this->isAskTwoLaneEnabled();
         $isCanonical = ($result['generationProvenance'] ?? null) === AskResponseContractService::PROVENANCE_VERIFIED_PATTERN
             || ($result['mode'] ?? null) === 'canonical'
             || (($result['route'] ?? null) === 'builder_intent'
@@ -2618,7 +2616,7 @@ class FolioQueryController extends Controller
         }
         $evidence = AskGenerationEvidenceService::build($result, $context + ['prompt' => $prompt]);
         $classification = AskConfidenceClassificationService::classify($evidence);
-        $this->literalValueWarningService()->appendAskWarnings($result, $evidence, GeminiService::isTwoLaneEnabled(), !empty(Yii::$app->params['nl2sqlForceLegacy']));
+        $this->literalValueWarningService()->appendAskWarnings($result, $evidence, $this->isAskTwoLaneEnabled(), !empty(Yii::$app->params['nl2sqlForceLegacy']));
         try {
             $record = $this->administratorReviewService()->recordGeneration(
                 $evidence + $classification + ['userId' => $userId]
@@ -2702,6 +2700,13 @@ class FolioQueryController extends Controller
     }
 
     protected function literalValueWarningService() { return new LiteralValueWarningService(); }
+
+    private function isAskTwoLaneEnabled(): bool
+    {
+        $params = is_array(Yii::$app->params ?? null) ? Yii::$app->params : [];
+        return !array_key_exists('nl2sqlTwoLaneEnabled', $params)
+            || (bool)$params['nl2sqlTwoLaneEnabled'];
+    }
 
     /**
      * GET /api/admin/report-reviews
@@ -3077,9 +3082,7 @@ class FolioQueryController extends Controller
             return $this->buildAskPostgresConnectivityFailure();
         }
 
-        $params = is_array(Yii::$app->params ?? null) ? Yii::$app->params : [];
-        $twoLaneEnabled = !array_key_exists('nl2sqlTwoLaneEnabled', $params)
-            || (bool)$params['nl2sqlTwoLaneEnabled'];
+        $twoLaneEnabled = $this->isAskTwoLaneEnabled();
         if ($twoLaneEnabled) {
             return $this->buildAskGenerationFailedResponse();
         }

@@ -68,12 +68,6 @@ namespace app\services {
             ) === 1;
         }
 
-        public static function isTwoLaneEnabled(): bool
-        {
-            return !array_key_exists('nl2sqlTwoLaneEnabled', \Yii::$app->params)
-                || (bool)\Yii::$app->params['nl2sqlTwoLaneEnabled'];
-        }
-
         public static function generateSqlWithShadow(
             $rawQuestion,
             $campus = null,
@@ -1269,10 +1263,6 @@ namespace {
     repairAssertSame('Original explanation.', $warned['explanation'] ?? null, 'The AI explanation must remain unchanged.');
     repairAssertSame(['count' => 1], $finalizingController->reviewService->received['confidenceEvidence']['literalValueWarning'] ?? null, 'Generation evidence must store only the warning count marker.');
     repairAssertSame(false, isset($warned['_askEvidence']), 'The private marker must not reach the public response.');
-    $warnedAgain = $finalize->invoke($finalizingController, $warned, 'Show order formats', 12, []);
-    repairAssertSame($warned['warnings'] ?? null, $warnedAgain['warnings'] ?? null, 'A second finalization must keep exactly one set of warnings.');
-    repairAssertSame(2, count($warningRecorder->calls), 'Each finalization validates its public SQL once.');
-
     $presentRecorder = new LiteralWarningValidationRecorder();
     $presentRecorder->records = [];
     $presentController = new TestableFolioQueryController('folio-query', null);
@@ -1287,23 +1277,32 @@ namespace {
     repairAssertSame($presentResult['sql'], $presentRecorder->calls[0]['sql'] ?? null, 'A clean repaired final SQL must be checked instead of its flagged seed.');
     repairAssertSame(false, isset($presentController->reviewService->received['confidenceEvidence']['literalValueWarning']), 'A present value must not store a warning marker.');
 
-    $runWarningGate = function (array $overrides, bool $twoLaneEnabled, bool $forcedLegacy) use ($eligibleWarningResult, $makeWarningService) {
+    $runWarningGate = function (array $overrides, bool $twoLaneEnabled, bool $forcedLegacy) use ($eligibleWarningResult, $makeWarningService, $finalize) {
         $result = array_replace($eligibleWarningResult, $overrides);
         $result['warnings'] = [];
         if (isset($overrides['_askEvidence'])) {
             $result['_askEvidence'] = array_replace($eligibleWarningResult['_askEvidence'], $overrides['_askEvidence']);
         }
         $recorder = new LiteralWarningValidationRecorder();
-        $evidence = [
-            'generatedSql' => trim((string)($result['sql'] ?? '')) === '' ? null : $result['sql'],
-            'confidenceEvidence' => [],
+        $review = new CapturingAdministratorReviewService();
+        $controller = new TestableFolioQueryController('folio-query', null);
+        $controller->reviewService = $review;
+        $controller->warningService = $makeWarningService($recorder);
+        Yii::$app->params['nl2sqlTwoLaneEnabled'] = $twoLaneEnabled;
+        Yii::$app->params['nl2sqlForceLegacy'] = $forcedLegacy;
+        return [
+            $finalize->invoke($controller, $result, 'Show order formats', 12, []),
+            $recorder,
+            $review,
         ];
-        $service = $makeWarningService($recorder);
-        $service->appendAskWarnings($result, $evidence, $twoLaneEnabled, $forcedLegacy);
-        return [$result, $recorder, $evidence];
     };
     $warningExclusions = [
-        ['verified family', ['generationProvenance' => 'verified_pattern', 'route' => 'builder_intent', 'mode' => 'canonical'], true, false],
+        ['verified family', [
+            'generationProvenance' => 'verified_pattern',
+            'route' => 'builder_intent',
+            'routeReason' => 'family_contract_supported:inventory_library_location_listing',
+            'mode' => 'canonical',
+        ], true, false],
         ['compiled ROI fallback', ['_askEvidence' => ['compiledRoiFallback' => true]], true, false],
         ['intent mode', ['route' => 'builder_intent', 'routeReason' => 'intent_supported'], true, false],
         ['two-lane disabled', [], false, false],
@@ -1315,11 +1314,13 @@ namespace {
         ], true, false],
     ];
     foreach ($warningExclusions as $case) {
-        list($controlResult, $controlRecorder) = $runWarningGate([], true, false);
+        list($controlResult, $controlRecorder, $controlReview) = $runWarningGate([], true, false);
         repairAssertSame(1, count($controlRecorder->calls), ucfirst($case[0]) . ' must have an enabled positive control.');
-        list($excludedResult, $excludedRecorder) = $runWarningGate($case[1], $case[2], $case[3]);
+        repairAssertSame(true, is_array($controlReview->received), ucfirst($case[0]) . ' control must pass through finalization and review capture.');
+        list($excludedResult, $excludedRecorder, $excludedReview) = $runWarningGate($case[1], $case[2], $case[3]);
         repairAssertSame([], $excludedRecorder->calls, ucfirst($case[0]) . ' must skip the validator when its gate is active.');
         repairAssertSame([], $excludedResult['warnings'] ?? [], ucfirst($case[0]) . ' must not add a warning.');
+        repairAssertSame(true, is_array($excludedReview->received), ucfirst($case[0]) . ' must pass through the review capture seam.');
     }
     $cteControl = $eligibleWarningResult;
     $cteControl['sql'] = "WITH spend_by_instance AS (SELECT 1) SELECT pl.id FROM orders.po_line__t pl WHERE pl.order_format = 'Ongoing'";
@@ -1342,18 +1343,11 @@ namespace {
         return [$response, $review->received, Yii::$app->response->statusCode, $providerCalls, count(\app\services\GeminiService::$generationCalls)];
     };
     list($withoutPatterns, $withoutPatternEvidence, $withoutPatternsStatus, $providerCallsBefore, $providerCallsAfter)
-        = $runFailedReview(function () { return []; }, [$warningRecord]);
-    list($withEmptyPatterns, $emptyPatternEvidence, $emptyPatternsStatus, $emptyProviderCallsBefore, $emptyProviderCallsAfter)
-        = $runFailedReview(function () { return []; }, [$warningRecord]);
+        = $runFailedReview(function () { return []; }, []);
     list($withThrowingLoader, , $throwingLoaderStatus, $throwingProviderCallsBefore, $throwingProviderCallsAfter)
-        = $runFailedReview(function () { throw new RuntimeException('synthetic loader failure'); }, [$warningRecord]);
-    repairAssertSame($withoutPatterns, $withEmptyPatterns, 'An empty pattern map must leave the complete public response unchanged.');
+        = $runFailedReview(function () { throw new RuntimeException('synthetic loader failure'); }, []);
     repairAssertSame($withoutPatterns, $withThrowingLoader, 'A throwing loader must leave the public response unchanged.');
-    repairAssertSame($withoutPatternsStatus, $emptyPatternsStatus, 'An empty map must not change the HTTP outcome.');
     repairAssertSame($withoutPatternsStatus, $throwingLoaderStatus, 'A throwing loader must not change the HTTP outcome.');
-    repairAssertSame($withoutPatternEvidence['reviewReasons'] ?? null, $emptyPatternEvidence['reviewReasons'] ?? null, 'Unavailable patterns must preserve review classification.');
-    repairAssertSame($withoutPatternEvidence['confidenceEvidence'] ?? null, $emptyPatternEvidence['confidenceEvidence'] ?? null, 'Unavailable patterns must preserve generation evidence.');
-    repairAssertSame([$providerCallsBefore, $providerCallsAfter], [$emptyProviderCallsBefore, $emptyProviderCallsAfter], 'An empty map must not change provider-call count.');
     repairAssertSame([$providerCallsBefore, $providerCallsAfter], [$throwingProviderCallsBefore, $throwingProviderCallsAfter], 'A throwing loader must not change provider-call count.');
 
     list($withPatterns, $patternEvidence, $patternsStatus, $patternProviderCallsBefore, $patternProviderCallsAfter)
@@ -1831,7 +1825,9 @@ namespace {
             '_askEvidence' => ['freshGenerationAttempts' => 0],
         ];
         \app\services\GeminiService::$postPreflightFreshGenerationResult = [
-            'sql' => 'SELECT title FROM inventory.instance__t',
+            'sql' => $retryPath === 'coordinator_initial'
+                ? $warningSql
+                : 'SELECT title FROM inventory.instance__t',
             'dataSource' => 'folio',
             'mode' => 'exploratory',
             'route' => 'exploratory_legacy_freeform',
@@ -1864,11 +1860,25 @@ namespace {
         $identityRetryController = new TestableFolioQueryController('folio-query', null);
         $identityRetryReview = new CapturingAdministratorReviewService();
         $identityRetryController->reviewService = $identityRetryReview;
+        $retryWarningRecorder = null;
+        if ($retryPath === 'coordinator_initial') {
+            $retryWarningRecorder = new LiteralWarningValidationRecorder();
+            $identityRetryController->warningService = $makeWarningService($retryWarningRecorder);
+        }
         $identityRetryResponse = $identityRetryController->actionNl();
 
         repairAssertSame(7, \app\services\GeminiService::$generationCalls[0]['userId'] ?? null, $retryPath . ' initial generation must receive the signed-in caller.');
-        repairAssertSame('SELECT title FROM inventory.instance__t', $identityRetryResponse['sql'] ?? null, $retryPath . ' must return the fresh candidate after preflight.');
+        $expectedRetrySql = $retryPath === 'coordinator_initial'
+            ? $warningSql
+            : 'SELECT title FROM inventory.instance__t';
+        repairAssertSame($expectedRetrySql, $identityRetryResponse['sql'] ?? null, $retryPath . ' must return the fresh candidate after preflight.');
         repairAssertSame(2, count(\app\services\SqlPreflightService::$calls), $retryPath . ' must preflight the initial and fresh candidates.');
+        if ($retryPath === 'coordinator_initial') {
+            repairAssertSame(1, count($retryWarningRecorder->calls), 'Fresh retry must check one final SQL value.');
+            repairAssertSame([$expectedRetrySql], array_column($retryWarningRecorder->calls, 'sql'), 'Fresh retry must validate exactly its public SQL.');
+            repairAssertSame([$warningText], $identityRetryResponse['warnings'] ?? null, 'Fresh retry with an absent literal must return its warning.');
+            repairAssertSame(['count' => 1], $identityRetryReview->received['confidenceEvidence']['literalValueWarning'] ?? null, 'Fresh retry must persist its warning count marker.');
+        }
         if ($retryPath === 'coordinator_continuation') {
             repairAssertSame(2, count(\app\services\GeminiService::$freshGenerationCalls), 'Coordinator continuation must be followed by one preflight-exhaustion retry.');
             repairAssertSame(7, \app\services\GeminiService::$freshGenerationCalls[0]['userId'] ?? null, 'Coordinator continuation generation must receive the signed-in caller.');

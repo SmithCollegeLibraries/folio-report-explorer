@@ -41,9 +41,11 @@ final class QueryMemoryReuseWarningValidator
 final class QueryMemoryReuseWarningController extends FolioQueryController
 {
     public $warningService;
+    public $warningServiceCalls = 0;
 
     protected function literalValueWarningService()
     {
+        $this->warningServiceCalls++;
         return $this->warningService;
     }
 }
@@ -307,6 +309,7 @@ $reuseController = new QueryMemoryReuseWarningController('folio-query', Yii::$ap
 $reuseController->warningService = $reuseWarningService;
 $endpointResponse = $reuseController->actionQueryReuseCandidate();
 queryMemoryReuseAssert($reuseWarningValidator->calls === [], 'Direct reuse candidate lookup must not call the literal validator.');
+queryMemoryReuseAssert($reuseController->warningServiceCalls === 0, 'Direct reuse candidate lookup must not request the warning service.');
 $endpointMatch = $endpointResponse['match'] ?? null;
 queryMemoryReuseAssert(is_array($endpointMatch), 'A compatible Verified cross-user candidate should be returned by the endpoint.');
 queryMemoryReuseAssert(($endpointMatch['sourceGenerationId'] ?? null) === $endpointSource['generationId'], 'The endpoint must derive source lineage server-side.');
@@ -331,6 +334,7 @@ $reuseSubmitController = new QueryMemoryReuseWarningController('folio-query', Yi
 $reuseSubmitController->warningService = $reuseWarningService;
 $submitResponse = $reuseSubmitController->actionQuerySubmit();
 queryMemoryReuseAssert($reuseWarningValidator->calls === [], 'Direct reuse submission must not call the literal validator.');
+queryMemoryReuseAssert($reuseSubmitController->warningServiceCalls === 0, 'Direct reuse submission must not request the warning service.');
 $submittedGenerationId = $submitResponse['generationId'] ?? null;
 $submittedGeneration = $submittedGenerationId === null
     ? false
