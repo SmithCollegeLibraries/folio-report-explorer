@@ -31,6 +31,7 @@ use app\services\AskGenerationEvidenceService;
 use app\services\AskGenerationCoordinatorService;
 use app\services\AskResponseContractService;
 use app\services\AskUserExplanationService;
+use app\services\LiteralValueWarningService;
 use app\services\CatalogingReportCompilerService;
 use app\services\ReportExecutionContractService;
 use app\services\ReportRunTitleService;
@@ -54,6 +55,7 @@ require_once __DIR__ . '/../services/AskRequestPolicyService.php';
 require_once __DIR__ . '/../services/AskGenerationCoordinatorService.php';
 require_once __DIR__ . '/../services/AskResponseContractService.php';
 require_once __DIR__ . '/../services/AskUserExplanationService.php';
+require_once __DIR__ . '/../services/LiteralValueWarningService.php';
 require_once __DIR__ . '/../services/ExpenseClassScopeService.php';
 require_once __DIR__ . '/../services/ExpenseAllocationApiService.php';
 require_once __DIR__ . '/../services/ReportRunTitleService.php';
@@ -2616,6 +2618,7 @@ class FolioQueryController extends Controller
         }
         $evidence = AskGenerationEvidenceService::build($result, $context + ['prompt' => $prompt]);
         $classification = AskConfidenceClassificationService::classify($evidence);
+        $this->literalValueWarningService()->appendAskWarnings($result, $evidence, is_array(Yii::$app->params ?? null) ? Yii::$app->params : []);
         try {
             $record = $this->administratorReviewService()->recordGeneration(
                 $evidence + $classification + ['userId' => $userId]
@@ -2697,6 +2700,8 @@ class FolioQueryController extends Controller
     {
         return new AdministratorReviewService();
     }
+
+    protected function literalValueWarningService() { return new LiteralValueWarningService(); }
 
     /**
      * GET /api/admin/report-reviews

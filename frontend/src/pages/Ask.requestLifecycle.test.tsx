@@ -246,6 +246,27 @@ describe('Ask request lifecycle', () => {
     expect(screen.queryByText(/safety and preflight/i)).not.toBeInTheDocument();
   });
 
+  it('shows literal warnings above the Results tabs and still starts execution', async () => {
+    const warning = "These results may be wrong. The filter includes '' for order format, but the latest complete sample of order format contained only: 'Print'. 'O''Reilly' may belong to a different field.";
+    apiMocks.askNl.mockResolvedValue({
+      sql: 'SELECT pl.id FROM orders.po_line__t pl',
+      generationProvenance: 'ai_built',
+      warnings: [warning],
+    });
+
+    renderAsk();
+    submitQuestion('Show the order format');
+
+    const warningText = await screen.findByText((_, element) =>
+      element?.className.toString().includes('bg-yellow-50') && element.textContent?.includes(warning),
+    );
+    expect(warningText).toHaveTextContent("includes ''");
+    expect(warningText).toHaveTextContent("'O''Reilly'");
+    const resultsTab = screen.getByRole('button', { name: 'Results' });
+    expect(warningText.compareDocumentPosition(resultsTab) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+    await waitFor(() => expect(apiMocks.submitQuery).toHaveBeenCalledTimes(1));
+  });
+
   it('retries the terminal failure currently selected from history', async () => {
     const terminalFailure = rejectedTypedResponse(503, {
       errorType: 'ai_provider_failure',
@@ -313,6 +334,7 @@ describe('Ask request lifecycle', () => {
       expect(apiMocks.submitQuery).toHaveBeenCalledTimes(1);
       expect(apiMocks.submitQuery.mock.calls[0][0]).toBe(reusedSql);
     });
+    expect(apiMocks.askNl).not.toHaveBeenCalled();
     await waitFor(() => {
       expect(apiMocks.recordQueryMemorySignal).toHaveBeenCalledWith({
         generationId: 'generation-reused',

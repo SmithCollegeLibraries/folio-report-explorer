@@ -167,6 +167,19 @@ function submitGenerationLinkedQuery(array $body)
     return (new FolioQueryController('folio-query', Yii::$app))->actionQuerySubmit();
 }
 
+final class GenerationLinkWarningController extends FolioQueryController
+{
+    protected function literalValueWarningService()
+    {
+        return new \app\services\LiteralValueWarningService(null, function () {
+            return ['orders.po_line__t' => [
+                'sampleValues' => ['order_format' => ['Print']],
+                'sampleComplete' => ['order_format' => true],
+            ]];
+        });
+    }
+}
+
 function captureGenerationLinkedQuery(array $body)
 {
     try {
@@ -501,5 +514,30 @@ if ($atomicityFailures !== []) {
     );
     exit(1);
 }
+
+Yii::$app->params['nl2sqlTwoLaneEnabled'] = true;
+Yii::$app->params['nl2sqlForceLegacy'] = false;
+$warningSql = "SELECT pl.id FROM orders.po_line__t pl WHERE pl.order_format = 'Ongoing'";
+$warningFinalize = new ReflectionMethod(FolioQueryController::class, 'finalizeAskResponse');
+$warningFinalize->setAccessible(true);
+$warningFinalized = $warningFinalize->invoke(new GenerationLinkWarningController('folio-query', Yii::$app), [
+    'sql' => $warningSql,
+    'dataSource' => 'folio',
+    'mode' => 'exploratory',
+    'route' => 'exploratory_legacy_freeform',
+    'routeReason' => 'unsupported_query_family',
+    'generationProvenance' => 'ai_built',
+    'validationSummary' => ['status' => 'validated'],
+], 'Show order formats', 7, []);
+$warningEvidenceJson = $db->createCommand(
+    'SELECT confidence_evidence_json FROM ai_report_generations WHERE id = :id',
+    [':id' => $warningFinalized['generationId']]
+)->queryScalar();
+$warningEvidence = json_decode($warningEvidenceJson, true);
+generationLinkAssert(
+    ($warningEvidence['literalValueWarning'] ?? null) === ['count' => 1],
+    'SQLite persistence must retain the exact literal warning count marker.'
+);
+generationLinkAssert(count($warningFinalized['warnings'] ?? []) === 1, 'The persisted warned generation should return its warning to the user.');
 
 fwrite(STDOUT, "FolioQueryController generation link test passed\n");

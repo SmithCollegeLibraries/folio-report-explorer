@@ -219,17 +219,20 @@ function checklistLabels(array $result): string
 
 $defaultRoute = runRoutingScenario(null);
 routingAssertSame('physical_roi_v2', $defaultRoute['compilerVersion'] ?? null, 'A missing flag must default to v2.');
+routingAssertSame(true, $defaultRoute['_askEvidence']['compiledRoiFallback'] ?? null, 'A compiled v2 ROI fallback must carry its private route marker.');
 routingAssertContains('orders.pieces__t', $defaultRoute['sql'] ?? '', 'The default route must include exact linkage.');
 routingAssertSame(3, $defaultRoute['requestCount'], 'The default route must consume the initial candidate and two repairs.');
 
 $v2 = runRoutingScenario(true);
 routingAssertSame('physical_roi_v2', $v2['compilerVersion'] ?? null, 'The enabled route must use v2.');
+routingAssertSame(true, $v2['_askEvidence']['compiledRoiFallback'] ?? null, 'A compiled v2 ROI fallback must carry its private route marker.');
 routingAssertContains('orders.pieces__t', $v2['sql'] ?? '', 'The enabled route must include exact linkage.');
 routingAssertSame(3, $v2['requestCount'], 'The enabled route must consume the initial candidate and two repairs.');
 routingAssertSame(4, count($v2['reportDisclosures'] ?? []), 'The v2 compiler disclosures must survive response decoration.');
 routingAssertContains('physical copies purchased', strtolower(checklistLabels($v2)), 'The v2 checklist must describe physical-copy measures.');
 
 $legacy = runRoutingScenario(false);
+routingAssertSame(true, $legacy['_askEvidence']['compiledRoiFallback'] ?? null, 'A compiled legacy ROI fallback must carry its private route marker.');
 routingAssertSame(false, isset($legacy['compilerVersion']), 'The rollback route must retain the legacy result.');
 routingAssertContains('WITH spend_by_instance AS', $legacy['sql'] ?? '', 'Rollback must use the existing compiler.');
 routingAssertSame(3, $legacy['requestCount'], 'The rollback route must consume the initial candidate and two repairs.');

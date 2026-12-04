@@ -271,10 +271,28 @@ namespace {
     final class TestableFolioQueryController extends \app\controllers\FolioQueryController
     {
         public $reviewService;
+        public $warningService;
 
         protected function administratorReviewService()
         {
             return $this->reviewService;
+        }
+
+        protected function literalValueWarningService()
+        {
+            return $this->warningService ?: parent::literalValueWarningService();
+        }
+    }
+
+    final class LiteralWarningValidationRecorder
+    {
+        public $calls = [];
+        public $records = [];
+
+        public function validate(string $sql, array $tables = []): array
+        {
+            $this->calls[] = ['sql' => $sql, 'tables' => $tables];
+            return $this->records;
         }
     }
 
@@ -1202,6 +1220,131 @@ namespace {
     repairAssertSame('trusted_exploratory_family', $capturingReview->received['queryFamily'] ?? null, 'Persistence must receive the trusted generation family.');
     repairAssertSame('trusted-model', $capturingReview->received['provenance']['modelName'] ?? null, 'Persistence must receive trusted generation provenance.');
     repairAssertSame(false, isset($safeSql['_askEvidence']), 'Ordinary responses must not expose trusted internal candidate or provenance fields.');
+
+    $warningTables = ['orders.po_line__t' => [
+        'sampleValues' => ['order_format' => ['Print', 'Online']],
+        'sampleComplete' => ['order_format' => true],
+    ]];
+    $warningRecord = [
+        'table' => 'orders.po_line__t', 'column' => 'order_format', 'literal' => 'Ongoing',
+        'sampledValues' => ['Print', 'Online'], 'sampledCount' => 2,
+    ];
+    $warningSql = "SELECT pl.id FROM orders.po_line__t pl WHERE pl.order_format = 'Ongoing'";
+    $warningText = "These results may be wrong. The filter includes 'Ongoing' for order format, but the latest complete sample of order format contained only: 'Print', 'Online'. 'Ongoing' may belong to a different field. Try rewording your question (for example, name the field you mean), or mark these results as not accurate.";
+    $eligibleWarningResult = [
+        'sql' => $warningSql,
+        'dataSource' => 'folio',
+        'mode' => 'exploratory',
+        'route' => 'exploratory_legacy_freeform',
+        'routeReason' => 'unsupported_query_family',
+        'generationProvenance' => 'ai_built',
+        'explanation' => 'Original explanation.',
+        'validationSummary' => ['status' => 'validated'],
+        'warnings' => ['Existing warning.'],
+        '_askEvidence' => ['finalSql' => 'SELECT pl.id FROM orders.po_line__t pl WHERE pl.order_format = \'Internal\''],
+    ];
+    $makeWarningService = function (LiteralWarningValidationRecorder $recorder) use ($warningTables, $warningRecord) {
+        $recorder->records = [$warningRecord];
+        return new \app\services\LiteralValueWarningService($recorder, function () use ($warningTables) { return $warningTables; });
+    };
+    Yii::$app->params = ['nl2sqlTwoLaneEnabled' => true, 'nl2sqlForceLegacy' => false];
+    $warningRecorder = new LiteralWarningValidationRecorder();
+    $finalizingController->reviewService = new CapturingAdministratorReviewService();
+    $finalizingController->warningService = $makeWarningService($warningRecorder);
+    $warned = $finalize->invoke($finalizingController, $eligibleWarningResult, 'Show order formats', 12, []);
+    repairAssertSame($warningSql, $warned['sql'] ?? null, 'Warning generation must preserve the public SQL.');
+    repairAssertSame($warningSql, $warningRecorder->calls[0]['sql'] ?? null, 'The validator must receive the exact public SQL, not internal candidate evidence.');
+    repairAssertSame(['Existing warning.', $warningText], $warned['warnings'] ?? null, 'The public response must preserve old warnings and append the actionable warning.');
+    repairAssertSame('Original explanation.', $warned['explanation'] ?? null, 'The AI explanation must remain unchanged.');
+    repairAssertSame(['count' => 1], $finalizingController->reviewService->received['confidenceEvidence']['literalValueWarning'] ?? null, 'Generation evidence must store only the warning count marker.');
+    repairAssertSame(false, isset($warned['_askEvidence']), 'The private marker must not reach the public response.');
+
+    $repeatRecorder = new LiteralWarningValidationRecorder();
+    $repeatResult = $eligibleWarningResult;
+    $repeatEvidence = ['confidenceEvidence' => []];
+    $repeatService = $makeWarningService($repeatRecorder);
+    $repeatService->appendAskWarnings($repeatResult, $repeatEvidence, Yii::$app->params);
+    $repeatService->appendAskWarnings($repeatResult, $repeatEvidence, Yii::$app->params);
+    repairAssertSame(1, count($repeatRecorder->calls), 'A repeated finalization must use the private check marker instead of validating twice.');
+    repairAssertSame(2, count($repeatResult['warnings'] ?? []), 'A repeated finalization must not append the warning twice or remove the existing warning.');
+
+    $presentRecorder = new LiteralWarningValidationRecorder();
+    $presentRecorder->records = [];
+    $presentController = new TestableFolioQueryController('folio-query', null);
+    $presentController->reviewService = new CapturingAdministratorReviewService();
+    $presentController->warningService = new \app\services\LiteralValueWarningService($presentRecorder, function () use ($warningTables) { return $warningTables; });
+    $presentResult = $eligibleWarningResult;
+    $presentResult['sql'] = "SELECT pl.id FROM orders.po_line__t pl WHERE pl.order_format = 'Print'";
+    $presentResult['warnings'] = [];
+    $presentResult['_askEvidence']['initialSql'] = $warningSql;
+    $present = $finalize->invoke($presentController, $presentResult, 'Show print formats', 12, []);
+    repairAssertSame(1, count($presentRecorder->calls), 'A present value still gets one final-SQL validation call.');
+    repairAssertSame($presentResult['sql'], $presentRecorder->calls[0]['sql'] ?? null, 'A clean repaired final SQL must be checked instead of its flagged seed.');
+    repairAssertSame(false, isset($presentController->reviewService->received['confidenceEvidence']['literalValueWarning']), 'A present value must not store a warning marker.');
+
+    $runWarningGate = function (array $overrides, array $params) use ($eligibleWarningResult, $makeWarningService) {
+        $result = array_replace($eligibleWarningResult, $overrides);
+        $result['warnings'] = [];
+        if (isset($overrides['_askEvidence'])) {
+            $result['_askEvidence'] = array_replace($eligibleWarningResult['_askEvidence'], $overrides['_askEvidence']);
+        }
+        $recorder = new LiteralWarningValidationRecorder();
+        $evidence = ['confidenceEvidence' => []];
+        $service = $makeWarningService($recorder);
+        $service->appendAskWarnings($result, $evidence, $params);
+        return [$result, $recorder, $evidence];
+    };
+    $warningExclusions = [
+        ['verified family', ['generationProvenance' => 'verified_pattern', 'route' => 'builder_intent', 'mode' => 'canonical'], Yii::$app->params],
+        ['hardened compiled fallback', ['_askEvidence' => ['compiledRoiFallback' => true]], Yii::$app->params],
+        ['legacy compiled fallback', ['_askEvidence' => ['compiledRoiFallback' => true]], Yii::$app->params],
+        ['intent mode', ['route' => 'builder_intent', 'routeReason' => 'intent_supported'], Yii::$app->params],
+        ['two-lane disabled', [], ['nl2sqlTwoLaneEnabled' => false, 'nl2sqlForceLegacy' => false]],
+        ['forced legacy enabled', [], ['nl2sqlTwoLaneEnabled' => true, 'nl2sqlForceLegacy' => true]],
+        ['local data source', ['dataSource' => 'local'], Yii::$app->params],
+        ['no-SQL failure with diagnostic SQL', [
+            'sql' => null, 'errorType' => 'sql_generation_failed', 'route' => 'exploratory_recovery',
+            '_askEvidence' => ['finalSql' => $warningSql],
+        ], Yii::$app->params],
+    ];
+    foreach ($warningExclusions as $case) {
+        list($controlResult, $controlRecorder) = $runWarningGate([], Yii::$app->params);
+        repairAssertSame(1, count($controlRecorder->calls), ucfirst($case[0]) . ' must have an enabled positive control.');
+        list($excludedResult, $excludedRecorder) = $runWarningGate($case[1], $case[2]);
+        repairAssertSame([], $excludedRecorder->calls, ucfirst($case[0]) . ' must skip the validator when its gate is active.');
+        repairAssertSame([], $excludedResult['warnings'] ?? [], ucfirst($case[0]) . ' must not add a warning.');
+    }
+    $cteControl = $eligibleWarningResult;
+    $cteControl['sql'] = "WITH spend_by_instance AS (SELECT 1) SELECT pl.id FROM orders.po_line__t pl WHERE pl.order_format = 'Ongoing'";
+    list($cteWarned, $cteRecorder) = $runWarningGate(['sql' => $cteControl['sql']], Yii::$app->params);
+    repairAssertSame(1, count($cteRecorder->calls), 'An AI-built query using the compiled fallback CTE name must still be checked.');
+    repairAssertSame($cteControl['sql'], $cteRecorder->calls[0]['sql'] ?? null, 'The CTE-name control must validate its public SQL.');
+
+    $failedReview = new CapturingAdministratorReviewService();
+    $failedReview->failure = new RuntimeException('synthetic review storage unavailable');
+    $failureController = new TestableFolioQueryController('folio-query', null);
+    $failureController->reviewService = $failedReview;
+    $throwingRecorder = new LiteralWarningValidationRecorder();
+    $failureController->warningService = new \app\services\LiteralValueWarningService($throwingRecorder, function () { throw new RuntimeException('synthetic loader failure'); });
+    Yii::$app->response->statusCode = 200;
+    $providerCallsBefore = count(\app\services\GeminiService::$generationCalls);
+    $withoutPatterns = $finalize->invoke($failureController, $eligibleWarningResult, 'Show order formats', 12, []);
+    $withoutPatternsStatus = Yii::$app->response->statusCode;
+    $withoutPatternsEvidence = $failedReview->received;
+    $emptyFailedReview = new CapturingAdministratorReviewService();
+    $emptyFailedReview->failure = new RuntimeException('synthetic review storage unavailable');
+    $failureController->reviewService = $emptyFailedReview;
+    $failureController->warningService = new \app\services\LiteralValueWarningService($throwingRecorder, function () { return []; });
+    Yii::$app->response->statusCode = 200;
+    $withEmptyPatterns = $finalize->invoke($failureController, $eligibleWarningResult, 'Show order formats', 12, []);
+    repairAssertSame($withoutPatternsStatus, Yii::$app->response->statusCode, 'Pattern loader failure must not change the HTTP outcome.');
+    foreach (['sql', 'explanation', 'validationSummary', 'reviewRequired', 'reviewNotice'] as $field) {
+        repairAssertSame($withoutPatterns[$field] ?? null, $withEmptyPatterns[$field] ?? null, 'Pattern loader failure must preserve ' . $field . '.');
+    }
+    repairAssertSame($withoutPatterns, $withEmptyPatterns, 'Pattern loader failure must leave the complete public response unchanged.');
+    repairAssertSame($withoutPatternsEvidence['reviewReasons'] ?? null, $emptyFailedReview->received['reviewReasons'] ?? null, 'Pattern loader failure must preserve review classification.');
+    repairAssertSame($withoutPatternsEvidence['confidenceEvidence'] ?? null, $emptyFailedReview->received['confidenceEvidence'] ?? null, 'Pattern loader failure must preserve generation evidence.');
+    repairAssertSame($providerCallsBefore, count(\app\services\GeminiService::$generationCalls), 'Pattern loader failure must not change provider-call count.');
 
     $provenancePreflightCalls = 0;
     $provenanceRepair = $validateAndRepair->invoke(

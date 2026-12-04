@@ -2262,6 +2262,13 @@ export default function Ask() {
               generationProvenance={nlResult.generationProvenance}
               provenanceLabel={nlResult.provenanceLabel}
             />
+            {nlResult.warnings && nlResult.warnings.length > 0 && (
+              <div className="bg-yellow-50 border border-yellow-100 rounded-lg p-3 text-sm text-yellow-700">
+                {nlResult.warnings.map((w, i) => (
+                  <div key={i}>⚠ {w}</div>
+                ))}
+              </div>
+            )}
             {nlResult.queryReuse && (
               <AskReuseNotice
                 generationProvenance={nlResult.generationProvenance}
@@ -2457,15 +2464,6 @@ export default function Ask() {
                 {nlResult.explanation && (
                   <div className="bg-blue-50 border border-blue-100 rounded-lg p-4 text-sm text-blue-800">
                     <strong>AI Explanation:</strong> {nlResult.explanation}
-                  </div>
-                )}
-
-                {/* Warnings */}
-                {nlResult.warnings && nlResult.warnings.length > 0 && (
-                  <div className="bg-yellow-50 border border-yellow-100 rounded-lg p-3 text-sm text-yellow-700">
-                    {nlResult.warnings.map((w, i) => (
-                      <div key={i}>⚠ {w}</div>
-                    ))}
                   </div>
                 )}
 

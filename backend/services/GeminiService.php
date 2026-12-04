@@ -759,6 +759,7 @@ class GeminiService
                             [
                                 'finalSql' => $compiledFallback['sql'] ?? null,
                                 'repairAttempts' => (int)($outcome['repairAttempts'] ?? 0),
+                                'compiledRoiFallback' => true,
                             ]
                         )
                     );
