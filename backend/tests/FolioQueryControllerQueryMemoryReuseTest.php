@@ -26,6 +26,28 @@ final class QueryMemoryReuseIdentity implements IdentityInterface
     public function validateAuthKey($authKey) { return false; }
 }
 
+final class QueryMemoryReuseWarningValidator
+{
+    public $calls = [];
+    public $records = [];
+
+    public function validate(string $sql, array $tables = []): array
+    {
+        $this->calls[] = ['sql' => $sql, 'tables' => $tables];
+        return $this->records;
+    }
+}
+
+final class QueryMemoryReuseWarningController extends FolioQueryController
+{
+    public $warningService;
+
+    protected function literalValueWarningService()
+    {
+        return $this->warningService;
+    }
+}
+
 new Application([
     'id' => 'query-memory-reuse-lineage-test',
     'basePath' => dirname(__DIR__),
@@ -252,7 +274,39 @@ Yii::$app->request->setBodyParams([
     'sourceGenerationId' => 'client-forged',
     'reuseTrust' => 'client-forged',
 ]);
-$endpointResponse = (new FolioQueryController('folio-query', Yii::$app))->actionQueryReuseCandidate();
+$reuseWarningSql = "SELECT pl.id FROM orders.po_line__t pl WHERE pl.order_format = 'Ongoing'";
+$reuseWarningTables = ['orders.po_line__t' => [
+    'sampleValues' => ['order_format' => ['Print']],
+    'sampleComplete' => ['order_format' => true],
+]];
+$reuseWarningValidator = new QueryMemoryReuseWarningValidator();
+$reuseWarningValidator->records = [[
+    'table' => 'orders.po_line__t',
+    'column' => 'order_format',
+    'literal' => 'Ongoing',
+    'sampledValues' => ['Print'],
+    'sampledCount' => 1,
+]];
+$reuseWarningService = new \app\services\LiteralValueWarningService(
+    $reuseWarningValidator,
+    function () use ($reuseWarningTables) { return $reuseWarningTables; }
+);
+$warningControl = [
+    'sql' => $reuseWarningSql,
+    'dataSource' => 'folio',
+    'mode' => 'exploratory',
+    'route' => 'exploratory_legacy_freeform',
+    'generationProvenance' => 'ai_built',
+];
+$warningControlEvidence = ['generatedSql' => $reuseWarningSql, 'confidenceEvidence' => []];
+$reuseWarningService->appendAskWarnings($warningControl, $warningControlEvidence, true, false);
+queryMemoryReuseAssert(count($warningControl['warnings'] ?? []) === 1, 'The eligible synthetic control must produce a literal warning.');
+queryMemoryReuseAssert(count($reuseWarningValidator->calls) === 1, 'The eligible synthetic control must reach the validator.');
+$reuseWarningValidator->calls = [];
+$reuseController = new QueryMemoryReuseWarningController('folio-query', Yii::$app);
+$reuseController->warningService = $reuseWarningService;
+$endpointResponse = $reuseController->actionQueryReuseCandidate();
+queryMemoryReuseAssert($reuseWarningValidator->calls === [], 'Direct reuse candidate lookup must not call the literal validator.');
 $endpointMatch = $endpointResponse['match'] ?? null;
 queryMemoryReuseAssert(is_array($endpointMatch), 'A compatible Verified cross-user candidate should be returned by the endpoint.');
 queryMemoryReuseAssert(($endpointMatch['sourceGenerationId'] ?? null) === $endpointSource['generationId'], 'The endpoint must derive source lineage server-side.');
@@ -273,7 +327,10 @@ Yii::$app->request->setBodyParams([
     ],
 ]);
 Yii::$app->response->statusCode = 200;
-$submitResponse = (new FolioQueryController('folio-query', Yii::$app))->actionQuerySubmit();
+$reuseSubmitController = new QueryMemoryReuseWarningController('folio-query', Yii::$app);
+$reuseSubmitController->warningService = $reuseWarningService;
+$submitResponse = $reuseSubmitController->actionQuerySubmit();
+queryMemoryReuseAssert($reuseWarningValidator->calls === [], 'Direct reuse submission must not call the literal validator.');
 $submittedGenerationId = $submitResponse['generationId'] ?? null;
 $submittedGeneration = $submittedGenerationId === null
     ? false

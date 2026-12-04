@@ -2616,7 +2616,7 @@ GUIDANCE;
         );
     }
 
-    private static function isTwoLaneEnabled(): bool
+    public static function isTwoLaneEnabled(): bool
     {
         return !array_key_exists('nl2sqlTwoLaneEnabled', Yii::$app->params)
             || (bool)Yii::$app->params['nl2sqlTwoLaneEnabled'];
@@ -6814,6 +6814,7 @@ PROMPT;
             ? $freshResult['_askEvidence']
             : [];
         unset($previousEvidence['validationStatus']);
+        unset($previousEvidence['compiledRoiFallback']);
 
         return self::withAskEvidence($freshResult, array_merge(
             $previousEvidence,

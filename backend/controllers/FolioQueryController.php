@@ -2618,7 +2618,7 @@ class FolioQueryController extends Controller
         }
         $evidence = AskGenerationEvidenceService::build($result, $context + ['prompt' => $prompt]);
         $classification = AskConfidenceClassificationService::classify($evidence);
-        $this->literalValueWarningService()->appendAskWarnings($result, $evidence, is_array(Yii::$app->params ?? null) ? Yii::$app->params : []);
+        $this->literalValueWarningService()->appendAskWarnings($result, $evidence, GeminiService::isTwoLaneEnabled(), !empty(Yii::$app->params['nl2sqlForceLegacy']));
         try {
             $record = $this->administratorReviewService()->recordGeneration(
                 $evidence + $classification + ['userId' => $userId]

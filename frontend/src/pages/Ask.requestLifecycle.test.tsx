@@ -247,7 +247,7 @@ describe('Ask request lifecycle', () => {
   });
 
   it('shows literal warnings above the Results tabs and still starts execution', async () => {
-    const warning = "These results may be wrong. The filter includes '' for order format, but the latest complete sample of order format contained only: 'Print'. 'O''Reilly' may belong to a different field.";
+    const warning = "These results may be wrong. The filter includes '' for order format, but the latest complete sample of order format contained only: 'Print'. 'O'Reilly' may belong to a different field.";
     apiMocks.askNl.mockResolvedValue({
       sql: 'SELECT pl.id FROM orders.po_line__t pl',
       generationProvenance: 'ai_built',
@@ -257,11 +257,9 @@ describe('Ask request lifecycle', () => {
     renderAsk();
     submitQuestion('Show the order format');
 
-    const warningText = await screen.findByText((_, element) =>
-      element?.className.toString().includes('bg-yellow-50') && element.textContent?.includes(warning),
-    );
+    const warningText = await screen.findByText('⚠ ' + warning);
     expect(warningText).toHaveTextContent("includes ''");
-    expect(warningText).toHaveTextContent("'O''Reilly'");
+    expect(warningText).toHaveTextContent("'O'Reilly'");
     const resultsTab = screen.getByRole('button', { name: 'Results' });
     expect(warningText.compareDocumentPosition(resultsTab) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
     await waitFor(() => expect(apiMocks.submitQuery).toHaveBeenCalledTimes(1));

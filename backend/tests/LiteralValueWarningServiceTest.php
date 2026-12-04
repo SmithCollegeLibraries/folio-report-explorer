@@ -54,6 +54,14 @@ $sql = "SELECT pl.id FROM orders.po_line__t pl WHERE pl.order_format = 'Ongoing'
 $expected = "These results may be wrong. The filter includes 'Ongoing' for order format, but the latest complete sample of order format contained only: 'Print', 'Online', 'Audio', 'Microform'. 'Ongoing' may belong to a different field. Try rewording your question (for example, name the field you mean), or mark these results as not accurate.";
 literalWarningSame([$expected], $service->warningsFor($sql, FolioSchemaService::loadDataPatterns()), 'The real pattern loader should produce the exact actionable warning.');
 literalWarningSame([], $service->warningsFor("SELECT pl.id FROM orders.po_line__t pl WHERE pl.order_format = 'Print'", FolioSchemaService::loadDataPatterns()), 'A present value must not warn.');
+$appendResult = [
+    'sql' => $sql, 'dataSource' => 'folio', 'mode' => 'exploratory',
+    'route' => 'exploratory_legacy_freeform', 'generationProvenance' => 'ai_built',
+];
+$appendEvidence = ['generatedSql' => $sql, 'confidenceEvidence' => []];
+$service->appendAskWarnings($appendResult, $appendEvidence, true, false);
+literalWarningSame([$expected], $appendResult['warnings'] ?? null, 'The default service loader must append the exact artifact warning.');
+literalWarningSame(['count' => 1], $appendEvidence['confidenceEvidence']['literalValueWarning'] ?? null, 'The default service must add the warning count marker.');
 
 $warnings = $service->warningsFor(
     "SELECT pl.id FROM orders.po_line__t pl WHERE pl.order_format IN ('Missing One', 'Print', 'Missing Two')",
@@ -72,7 +80,7 @@ file_put_contents($artifact, json_encode(['tables' => $tables]));
 $displayCases = [
     ["SELECT pl.id FROM orders.po_line__t pl WHERE pl.order_format = ''", "includes '' for order format"],
     ["SELECT pl.id FROM orders.po_line__t pl WHERE pl.order_format = 'x '", "includes 'x ' for order format"],
-    ["SELECT pl.id FROM orders.po_line__t pl WHERE pl.order_format = 'O''Reilly'", "includes 'O''Reilly' for order format"],
+    ["SELECT pl.id FROM orders.po_line__t pl WHERE pl.order_format = 'O''Reilly'", "includes 'O'Reilly' for order format"],
     ["SELECT pl.id FROM orders.po_line__t pl WHERE pl.order_format = 'bad\x01value'", "includes 'bad\u{FFFD}value' for order format"],
 ];
 foreach ($displayCases as $case) {
@@ -94,9 +102,18 @@ $quotedBoundary = "'" . mb_substr($literalAtBoundary, 0, 80, 'UTF-8') . '…' . 
 $sampleBoundary = "'" . mb_substr($sampleAtBoundary, 0, 80, 'UTF-8') . '…' . "'";
 literalWarningAssert(strpos($boundaryWarnings[0], $quotedBoundary) !== false, 'Literal truncation must count multibyte characters.');
 literalWarningAssert(strpos($boundaryWarnings[0], $sampleBoundary) !== false, 'Sample truncation must count multibyte characters.');
-literalWarningSame(81, mb_strlen(mb_substr($literalAtBoundary, 0, 80, 'UTF-8') . '…', 'UTF-8'), 'The ellipsis must follow the 80-character prefix.');
 literalWarningAssert(json_encode($boundaryWarnings) !== false, 'Truncated multibyte warning output must encode as JSON.');
 literalWarningSame(1, count($recorder->calls), 'warningsFor must call the validator once.');
+
+$apostropheBoundary = str_repeat('a', 79) . "'" . 'tail';
+$apostropheRecorder = new LiteralWarningValidatorRecorder();
+$apostropheRecorder->records = [[
+    'column' => 'order_format', 'literal' => $apostropheBoundary,
+    'sampledValues' => ['Print'], 'sampledCount' => 1,
+]];
+$apostropheWarning = (new LiteralValueWarningService($apostropheRecorder))->warningsFor('SELECT 1', $tables)[0];
+$apostropheDisplay = "'" . str_repeat('a', 79) . "'" . '…' . "'";
+literalWarningAssert(strpos($apostropheWarning, "includes {$apostropheDisplay} for") !== false, 'An apostrophe at the 80-character boundary must not be escaped or omitted.');
 
 $duplicateRecorder = new LiteralWarningValidatorRecorder();
 $duplicateRecorder->records = [
@@ -127,7 +144,8 @@ $loaders = [
 foreach ($loaders as $loader) {
     $result = $eligible;
     $evidence = ['confidenceEvidence' => []];
-    (new LiteralValueWarningService($loaderRecorder, $loader))->appendAskWarnings($result, $evidence, ['nl2sqlTwoLaneEnabled' => true]);
+    $evidence['generatedSql'] = $sql;
+    (new LiteralValueWarningService($loaderRecorder, $loader))->appendAskWarnings($result, $evidence, true, false);
     literalWarningSame([], $result['warnings'] ?? [], 'Missing, empty, malformed, and throwing loaders must fail closed.');
 }
 literalWarningSame([], $loaderRecorder->calls, 'Loader failure cases must not reach the validator.');

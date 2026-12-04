@@ -49,18 +49,9 @@ class LiteralValueWarningService
         return $warnings;
     }
 
-    public function appendAskWarnings(array &$result, array &$evidence, array $params): void
+    public function appendAskWarnings(array &$result, array &$evidence, bool $twoLaneEnabled, bool $forcedLegacy): void
     {
-        if (!self::eligible($result, $params)) return;
-        $internal = is_array($result['_askEvidence'] ?? null) ? $result['_askEvidence'] : [];
-        if (!empty($internal['literalValueWarningChecked'])) {
-            if (isset($internal['literalValueWarning']['count'])) {
-                $evidence['confidenceEvidence']['literalValueWarning'] = $internal['literalValueWarning'];
-            }
-            return;
-        }
-        $result['_askEvidence'] = $internal;
-        $result['_askEvidence']['literalValueWarningChecked'] = true;
+        if (!self::eligible($result, $evidence, $twoLaneEnabled, $forcedLegacy)) return;
         if (!is_callable($this->patternLoader)) return;
         try {
             $tables = call_user_func($this->patternLoader);
@@ -70,30 +61,41 @@ class LiteralValueWarningService
         if (!is_array($tables)) return;
         $warnings = $this->warningsFor((string)$result['sql'], $tables);
         if ($warnings === []) return;
-        $result['warnings'] = array_merge(is_array($result['warnings'] ?? null) ? $result['warnings'] : [], $warnings);
+        $existingWarnings = is_array($result['warnings'] ?? null) ? $result['warnings'] : [];
+        $existingCounts = [];
+        foreach ($existingWarnings as $warning) {
+            if (is_string($warning)) $existingCounts[$warning] = ($existingCounts[$warning] ?? 0) + 1;
+        }
+        $neededCounts = [];
+        $append = [];
+        foreach ($warnings as $warning) {
+            $neededCounts[$warning] = ($neededCounts[$warning] ?? 0) + 1;
+            if (($existingCounts[$warning] ?? 0) < $neededCounts[$warning]) $append[] = $warning;
+        }
+        if ($append !== []) $result['warnings'] = array_merge($existingWarnings, $append);
         $marker = ['count' => count($warnings)];
-        $result['_askEvidence']['literalValueWarning'] = $marker;
         if (!is_array($evidence['confidenceEvidence'] ?? null)) $evidence['confidenceEvidence'] = [];
         $evidence['confidenceEvidence']['literalValueWarning'] = $marker;
     }
 
-    private static function eligible(array $result, array $params): bool
+    private static function eligible(array $result, array $evidence, bool $twoLaneEnabled, bool $forcedLegacy): bool
     {
         $sql = trim((string)($result['sql'] ?? ''));
         $route = (string)($result['route'] ?? '');
         $status = $result['validationSummary']['status'] ?? $result['_askEvidence']['validationStatus'] ?? null;
-        $twoLane = !array_key_exists('nl2sqlTwoLaneEnabled', $params) || (bool)$params['nl2sqlTwoLaneEnabled'];
         return $sql !== ''
+            && array_key_exists('generatedSql', $evidence)
+            && $evidence['generatedSql'] !== null
             && ($result['generationProvenance'] ?? null) === AskResponseContractService::PROVENANCE_AI_BUILT
             && strtolower(trim((string)($result['dataSource'] ?? ''))) === 'folio'
             && !array_key_exists('error', $result)
             && trim((string)($result['errorType'] ?? '')) === ''
             && !in_array($status, ['rejected', 'exhausted'], true)
-            && $route === 'exploratory_legacy_freeform'
+            && in_array($route, ['exploratory_legacy_freeform', 'exploratory'], true)
             && ($result['mode'] ?? null) === 'exploratory'
             && empty($result['_askEvidence']['compiledRoiFallback'])
-            && $twoLane
-            && empty($params['nl2sqlForceLegacy'])
+            && $twoLaneEnabled
+            && !$forcedLegacy
             && ($result['routeReason'] ?? null) !== 'forced_legacy_mode';
     }
 
@@ -129,6 +131,6 @@ class LiteralValueWarningService
         }
         $value = preg_replace('/[\x00-\x1F\x7F-\x9F]/u', "\u{FFFD}", $value);
         if (mb_strlen($value, 'UTF-8') > 80) $value = mb_substr($value, 0, 80, 'UTF-8') . '…';
-        return "'" . str_replace("'", "''", $value) . "'";
+        return "'" . $value . "'";
     }
 }
