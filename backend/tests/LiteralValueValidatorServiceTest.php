@@ -12,150 +12,173 @@ function literalAssertSame($expected, $actual, string $message): void
     }
 }
 
+function literalRecord(string $table, string $column, string $literal, array $values): array
+{
+    return ['table' => $table, 'column' => $column, 'literal' => $literal,
+        'sampledValues' => array_slice($values, 0, 26), 'sampledCount' => count($values)];
+}
+
+function literalPattern(array $values): array
+{
+    $complete = [];
+    foreach ($values as $column => $sample) $complete[$column] = true;
+    return ['sampleValues' => $values, 'sampleComplete' => $complete];
+}
+
 $service = new LiteralValueValidatorService();
-$values = ['Electronic Resource', 'Other', 'P/E Mix', 'Physical Resource'];
+$formats = ['Electronic Resource', 'Other', 'P/E Mix', 'Physical Resource'];
 $patterns = [
-    'acq.po_line__t' => [
-        'sampleValues' => ['order_format' => $values, 'note' => ['Cancelled by vendor ', "O'Brien"], 'emptyish' => ['', '0']],
-        'sampleComplete' => ['order_format' => true, 'note' => true, 'emptyish' => true],
-    ],
-    'acq.other__t' => [
-        'sampleValues' => ['order_format' => ['Known']],
-        'sampleComplete' => ['order_format' => true],
-    ],
+    'acq.po_line__t' => literalPattern(['order_format' => $formats, 'note' => ['Cancelled by vendor ', "O'Brien"], 'emptyish' => ['', '0']]),
+    'acq.other__t' => literalPattern(['order_format' => ['Known']]),
+    's.t' => literalPattern(['c' => ['ok'], 'C' => ['other'], 'flag' => ['ok'], 'and' => ['ok'], 'or' => ['ok'], 'case' => ['ok']]),
+    's.T' => literalPattern(['c' => ['ok']]),
+    's.u' => literalPattern(['id' => ['known']]),
+    's.v' => literalPattern(['id' => ['known']]),
+    'public.b' => literalPattern(['c' => ['ok']]),
+    'other.t' => literalPattern(['c' => ['ok']]),
 ];
-$record = [
-    'table' => 'acq.po_line__t', 'column' => 'order_format', 'literal' => 'Ongoing',
-    'sampledValues' => $values, 'sampledCount' => 4,
+$bad = literalRecord('acq.po_line__t', 'order_format', 'Ongoing', $formats);
+
+$basic = [
+    ["SELECT p.order_format FROM acq.po_line__t p WHERE p.order_format = 'Ongoing'", [$bad]],
+    ["SELECT p.order_format FROM acq.po_line__t p WHERE p.order_format = 'Electronic Resource'", []],
+    ["SELECT p.order_format FROM acq.po_line__t p WHERE p.order_format IN ('Electronic Resource', 'Ongoing')", [$bad]],
+    ["SELECT p.order_format FROM acq.po_line__t p WHERE 'Ongoing' = p.order_format", [$bad]],
+    ["SELECT p.order_format FROM acq.po_line__t p WHERE p.order_format = 'Ongoing';", [$bad]],
 ];
-$equalities = [
-    ['SELECT pl.order_format FROM acq.po_line__t pl WHERE pl.order_format = \'Ongoing\'', [$record]],
-    ['SELECT pl.order_format FROM acq.po_line__t pl WHERE pl.order_format = \'Electronic Resource\'', []],
-    ['SELECT pl.order_format FROM acq.po_line__t pl WHERE pl.order_format IN (\'Electronic Resource\', \'Ongoing\')', [$record]],
-    ['SELECT pl.order_format FROM acq.po_line__t pl WHERE \'Ongoing\' = pl.order_format', [$record]],
-    ['SELECT pl.order_format FROM acq.po_line__t pl WHERE pl.order_format = \'Ongoing\';', [$record]],
-];
-foreach ($equalities as $case) literalAssertSame($case[1], $service->validate($case[0], $patterns), 'Literal equality case failed: ' . $case[0]);
+foreach ($basic as $case) literalAssertSame($case[1], $service->validate($case[0], $patterns), 'Basic comparison failed: ' . $case[0]);
 
 $many = [];
 for ($i = 1; $i <= 27; $i++) $many[] = 'value ' . $i;
-$manyPatterns = ['acq.po_line__t' => ['sampleValues' => ['order_format' => $many], 'sampleComplete' => ['order_format' => true]]];
-literalAssertSame([], $service->validate("SELECT * FROM acq.po_line__t pl WHERE pl.order_format = 'value 27'", $manyPatterns), 'The full sample must be used for membership.');
-literalAssertSame([[
-    'table' => 'acq.po_line__t', 'column' => 'order_format', 'literal' => 'missing',
-    'sampledValues' => array_slice($many, 0, 26), 'sampledCount' => 27,
-]], $service->validate("SELECT * FROM acq.po_line__t pl WHERE pl.order_format = 'missing'", $manyPatterns), 'The display excerpt must not truncate comparison data.');
+$manyMap = ['s.t' => literalPattern(['c' => $many])];
+literalAssertSame([], $service->validate("SELECT * FROM s.t p WHERE p.c = 'value 27'", $manyMap), 'Membership must use the full sample.');
+literalAssertSame([literalRecord('s.t', 'c', 'missing', $many)], $service->validate("SELECT * FROM s.t p WHERE p.c = 'missing'", $manyMap), 'The display excerpt is capped independently of comparison.');
+literalAssertSame([literalRecord('s.t', 'c', '', ['0'])], $service->validate("SELECT * FROM s.t p WHERE p.c = ''", ['s.t' => literalPattern(['c' => ['0']])]), 'Empty string must differ from zero string.');
 
-$positive = [
-    ["SELECT * FROM acq.po_line__t pl WHERE pl.note = 'Cancelled by vendor'", 'note', 'Cancelled by vendor'],
-    ["SELECT * FROM acq.po_line__t pl WHERE pl.emptyish = '00'", 'emptyish', 'not-in-record'],
-    ["SELECT * FROM acq.po_line__t pl WHERE pl.\"order_format\" = 'Ongoing'", 'order_format', 'Ongoing'],
+$atomCases = [
+    ["SELECT * FROM acq.po_line__t p WHERE p.note = 'Cancelled by vendor'", [literalRecord('acq.po_line__t', 'note', 'Cancelled by vendor', ['Cancelled by vendor ', "O'Brien"])]],
+    ["SELECT * FROM acq.po_line__t p WHERE p.note = 'O''Brien'", []],
+    ["SELECT * FROM acq.po_line__t p WHERE p.emptyish = '' AND p.emptyish = '0'", []],
+    ["SELECT * FROM acq.po_line__t p WHERE p.emptyish = '00'", [literalRecord('acq.po_line__t', 'emptyish', '00', ['', '0'])]],
+    ["SELECT * FROM acq.po_line__t p WHERE p.order_format IN ('absent one', 'absent two')", [
+        literalRecord('acq.po_line__t', 'order_format', 'absent one', $formats),
+        literalRecord('acq.po_line__t', 'order_format', 'absent two', $formats),
+    ]],
+    ["SELECT * FROM acq.po_line__t p WHERE p.order_format = 'Ongoing' AND p.note NOT IN ('x')", [$bad]],
+    ["SELECT * FROM acq.po_line__t p WHERE p.order_format = 'Ongoing' AND p.note = $1", []],
 ];
-foreach ($positive as $case) {
-    $expected = $case[2] === 'not-in-record' ? [[
-        'table' => 'acq.po_line__t', 'column' => $case[1], 'literal' => '00',
-        'sampledValues' => ['', '0'], 'sampledCount' => 2,
-    ]] : [[
-        'table' => 'acq.po_line__t', 'column' => $case[1], 'literal' => $case[2],
-        'sampledValues' => $patterns['acq.po_line__t']['sampleValues'][$case[1]],
-        'sampledCount' => count($patterns['acq.po_line__t']['sampleValues'][$case[1]]),
-    ]];
-    literalAssertSame($expected, $service->validate($case[0], $patterns), 'Literal decoding or quoted-column case failed: ' . $case[0]);
-}
-literalAssertSame([], $service->validate("SELECT * FROM acq.po_line__t pl WHERE pl.note = 'O''Brien'", $patterns), 'Escaped apostrophes must compare against the decoded sample value.');
-literalAssertSame([], $service->validate("SELECT * FROM acq.po_line__t pl WHERE pl.emptyish = '' AND pl.emptyish = '0'", $patterns), 'Empty strings and zero strings must match only themselves.');
+foreach ($atomCases as $case) literalAssertSame($case[1], $service->validate($case[0], $patterns), 'Atom case failed: ' . $case[0]);
 
-$negative = [
-    ['flag missing', ['sampleValues' => ['order_format' => $values]]],
-    ['flag false', ['sampleValues' => ['order_format' => $values], 'sampleComplete' => ['order_format' => false]]],
-    ['flag integer', ['sampleValues' => ['order_format' => $values], 'sampleComplete' => ['order_format' => 1]]],
-    ['flag string', ['sampleValues' => ['order_format' => $values], 'sampleComplete' => ['order_format' => 'true']]],
-    ['values missing', ['sampleComplete' => ['order_format' => true]]],
-    ['values empty', ['sampleValues' => ['order_format' => []], 'sampleComplete' => ['order_format' => true]]],
-    ['values scalar', ['sampleValues' => ['order_format' => 'Other'], 'sampleComplete' => ['order_format' => true]]],
-    ['values contain non-string', ['sampleValues' => ['order_format' => ['Other', 1]], 'sampleComplete' => ['order_format' => true]]],
-    ['values are not a list', ['sampleValues' => ['order_format' => ['first' => 'Other']], 'sampleComplete' => ['order_format' => true]]],
+$ineligible = [
+    ['sampleValues' => ['c' => ['ok']]],
+    ['sampleValues' => ['c' => ['ok']], 'sampleComplete' => ['c' => false]],
+    ['sampleValues' => ['c' => ['ok']], 'sampleComplete' => ['c' => 1]],
+    ['sampleValues' => ['c' => ['ok']], 'sampleComplete' => ['c' => 'true']],
+    ['sampleComplete' => ['c' => true]],
+    ['sampleValues' => ['c' => []], 'sampleComplete' => ['c' => true]],
+    ['sampleValues' => ['c' => 'ok'], 'sampleComplete' => ['c' => true]],
+    ['sampleValues' => ['c' => ['ok', 1]], 'sampleComplete' => ['c' => true]],
+    ['sampleValues' => ['c' => ['name' => 'ok']], 'sampleComplete' => ['c' => true]],
 ];
-foreach ($negative as $case) {
-    $map = ['acq.po_line__t' => $case[1]];
-    literalAssertSame([], $service->validate("SELECT * FROM acq.po_line__t pl WHERE pl.order_format = 'Ongoing'", $map), 'Ineligible sample must be skipped: ' . $case[0]);
-}
-$sibling = ['acq.po_line__t' => [
-    'sampleValues' => ['order_format' => $values, 'note' => ['known']],
-    'sampleComplete' => ['order_format' => 1, 'note' => true],
-]];
-literalAssertSame([[
-    'table' => 'acq.po_line__t', 'column' => 'note', 'literal' => 'missing',
-    'sampledValues' => ['known'], 'sampledCount' => 1,
-]], $service->validate("SELECT * FROM acq.po_line__t pl WHERE pl.order_format = 'Ongoing' AND pl.note = 'missing'", $sibling), 'An ineligible column must not suppress a valid sibling column.');
+foreach ($ineligible as $entry) literalAssertSame([], $service->validate("SELECT * FROM s.t p WHERE p.c = 'bad'", ['s.t' => $entry]), 'Ineligible sample must be ignored.');
+$sibling = ['s.t' => ['sampleValues' => ['c' => ['ok'], 'note' => ['known']], 'sampleComplete' => ['c' => 1, 'note' => true]]];
+literalAssertSame([literalRecord('s.t', 'note', 'bad', ['known'])], $service->validate("SELECT * FROM s.t p WHERE p.c = 'bad' AND p.note = 'bad'", $sibling), 'A bad column sample must not suppress a valid sibling.');
 
 $unsupported = [
-    'TRIM(pl.note) = \'Cancelled by vendor\'', 'LOWER(pl.note) = \'cancelled by vendor\'',
-    'UPPER(pl.note) = \'CANCELLED BY VENDOR\'', 'pl.note::text = \'Cancelled by vendor\'',
-    'pl.note ILIKE \'Cancelled%\'', 'pl.order_format <> \'Ongoing\'',
-    'pl.order_format NOT IN (\'Ongoing\')', 'pl.order_format = $1',
-    'pl.order_format IN (\'Ongoing\', $1)', 'pl.order_format = 1',
-    'pl.note COLLATE "C" = \'Cancelled by vendor\'',
-    'pl.order_format != \'Ongoing\'', 'pl.order_format LIKE \'Ongoing\'',
-    'pl.order_format NOT = \'Ongoing\'', 'pl.order_format IN (SELECT order_format FROM acq.other__t)',
-    'pl.note = LOWER(\'Cancelled by vendor\')', '\'Cancelled by vendor\' = pl.note::text',
-    "'pl.order_format = ''Ongoing''' = 'x'",
-    'pl.order_format BETWEEN \'A\' AND \'Ongoing\'',
-    "CASE WHEN pl.order_format = 'Ongoing' THEN 1 ELSE 0 END = 1",
-    'pl."Order_Format" = \'Ongoing\'',
+    'TRIM(p.note) = \'x\'', 'LOWER(p.note) = \'x\'', 'UPPER(p.note) = \'x\'', 'p.note::text = \'x\'',
+    'p.note ILIKE \'x\'', 'p.note LIKE \'x\'', 'p.note <> \'x\'', 'p.note != \'x\'',
+    'p.note NOT IN (\'x\')', 'p.note IN (\'x\', $1)', 'p.note = 1', 'p.note COLLATE c = \'x\'',
+    'p.note = LOWER(\'x\')', '\'x\' = p.note::text', 'p.note IN (SELECT c FROM s.u)',
+    'p.note BETWEEN \'a\' AND \'x\'', "CASE WHEN p.note = 'x' THEN TRUE ELSE FALSE END",
+    "'p.note = ''x''' = 'z'", 'p.unknown = \'x\'', 'other.note = \'x\'', 'note = \'x\'',
 ];
-foreach ($unsupported as $expression) {
-    literalAssertSame([], $service->validate('SELECT * FROM acq.po_line__t pl WHERE ' . $expression, $patterns), 'Unsupported predicate must be skipped: ' . $expression);
-}
+foreach ($unsupported as $expression) literalAssertSame([], $service->validate('SELECT * FROM acq.po_line__t p WHERE ' . $expression, $patterns), 'Unsupported atom must be skipped: ' . $expression);
 
-$unbound = [
-    'SELECT * FROM acq.po_line__t pl WHERE other.order_format = \'Ongoing\'',
-    'SELECT * FROM acq.po_line__t pl WHERE order_format = \'Ongoing\'',
-    'WITH c AS (SELECT * FROM acq.po_line__t pl) SELECT * FROM c WHERE c.order_format = \'Ongoing\'',
-    'SELECT * FROM (SELECT * FROM acq.po_line__t) pl WHERE pl.order_format = \'Ongoing\'',
-    'SELECT * FROM acq.po_line__t pl JOIN acq.other__t pl ON pl.order_format = \'Ongoing\'',
-    'SELECT * FROM acq.po_line__t AS pl(note, order_format) WHERE pl.order_format = \'Ongoing\'',
-    'SELECT * FROM acq.po_line__t pl WHERE pl.unsampled = \'Ongoing\'',
-    'WITH unused AS (SELECT * FROM acq.po_line__t pl WHERE pl.order_format = \'Ongoing\') SELECT 1',
+$scopeCases = [
+    ["SELECT * FROM acq.po_line__t p WHERE p.order_format = 'Ongoing' AND (p.note = 'x' OR p.note = 'y')", [$bad]],
+    ["SELECT * FROM acq.po_line__t p WHERE p.order_format = 'Ongoing' AND p.note = 'x' OR p.note = 'y'", []],
+    ["SELECT * FROM acq.po_line__t p JOIN acq.other__t q ON p.order_format = 'Ongoing'", [$bad]],
+    ["SELECT * FROM acq.po_line__t p LEFT JOIN acq.other__t q ON p.order_format = 'Ongoing'", [$bad]],
+    ["WITH a AS (SELECT * FROM acq.po_line__t p WHERE p.order_format = 'Ongoing'), b AS (SELECT * FROM a) SELECT * FROM b", [$bad]],
+    ["WITH a AS (SELECT * FROM acq.po_line__t p WHERE p.order_format = 'Ongoing') SELECT * FROM a JOIN acq.other__t p ON a.order_format = p.order_format WHERE p.order_format = 'Different'", [literalRecord('acq.other__t', 'order_format', 'Different', ['Known']), $bad]],
 ];
-foreach ($unbound as $sql) literalAssertSame([], $service->validate($sql, $patterns), 'Unbound or unreachable source must be skipped: ' . $sql);
-literalAssertSame([$record], $service->validate("SELECT * FROM po_line__t pl WHERE pl.order_format = 'Ongoing'", $patterns), 'A unique unqualified table name must resolve to its physical table.');
+foreach ($scopeCases as $case) literalAssertSame($case[1], $service->validate($case[0], $patterns), 'Scope case failed: ' . $case[0]);
 
-$guarded = [
-    'SELECT * FROM acq.po_line__t pl WHERE pl.order_format = \'Ongoing\' AND pl.note NOT IN (\'x\')',
-    'SELECT * FROM acq.po_line__t pl WHERE pl.order_format = \'Ongoing\' AND pl.note = $1',
-    'SELECT * FROM acq.po_line__t pl WHERE pl.order_format = \'Ongoing\' AND (pl.note = \'x\' OR pl.note = \'y\')',
-    'SELECT * FROM acq.po_line__t pl JOIN acq.other__t ot ON pl.order_format = \'Ongoing\'',
-    'SELECT * FROM acq.po_line__t pl LEFT JOIN acq.other__t ot ON pl.order_format = \'Ongoing\'',
-    'WITH a AS (SELECT * FROM acq.po_line__t pl WHERE pl.order_format = \'Ongoing\'), b AS (SELECT * FROM a) SELECT * FROM b',
-    'WITH a AS (SELECT * FROM acq.po_line__t pl WHERE pl.order_format = \'Ongoing\') SELECT * FROM a JOIN acq.other__t pl ON a.order_format = pl.order_format WHERE pl.order_format = \'Different\'',
+$bindingCases = [
+    ["SELECT * FROM po_line__t p WHERE p.order_format = 'Ongoing'", [$bad]],
+    ["SELECT * FROM acq.po_line__t p JOIN acq.other__t p ON p.order_format = 'Ongoing'", []],
+    ["SELECT * FROM s.t p(flag, c) WHERE p.flag = 'bad'", []],
+    ["WITH base AS (SELECT * FROM s.t t) SELECT * FROM base p WHERE p.c = 'bad'", []],
 ];
-foreach ($guarded as $sql) {
-    $expected = [$record];
-    if (strpos($sql, 'acq.other__t pl') !== false) {
-        $expected = [
-            ['table' => 'acq.other__t', 'column' => 'order_format', 'literal' => 'Different', 'sampledValues' => ['Known'], 'sampledCount' => 1],
-            $record,
-        ];
-    }
-    literalAssertSame($expected, $service->validate($sql, $patterns), 'Supported predicate must be checked in its own boolean/source scope: ' . $sql);
-}
-literalAssertSame([], $service->validate("SELECT * FROM acq.po_line__t pl WHERE pl.order_format = 'Ongoing' AND pl.note = 'x' OR pl.note = 'y'", $patterns), 'Top-level OR must skip the full expression.');
+foreach ($bindingCases as $case) literalAssertSame($case[1], $service->validate($case[0], $patterns), 'Binding case failed: ' . $case[0]);
+literalAssertSame([], $service->validate("SELECT * FROM s.t p(flag, c) WHERE p.flag = 'bad'", [
+    's.t' => literalPattern(['c' => ['bad'], 'flag' => ['ok']]),
+]), 'A column alias list must prevent binding to swapped sample columns.');
+literalAssertSame([], $service->validate("WITH base AS (SELECT * FROM s.t t) SELECT * FROM base p WHERE p.c = 'bad'", [
+    's.t' => literalPattern(['c' => ['ok']]), 'public.base' => literalPattern(['c' => ['ok']]),
+]), 'A CTE source must not resolve to a physical table with the same name.');
 
-$badInputs = [
-    '', '   ', "SELECT * FROM acq.po_line__t pl WHERE pl.order_format = 'unterminated",
-    "SELECT * FROM acq.po_line__t pl WHERE (pl.order_format = 'Ongoing'",
-    "SELECT * FROM acq.po_line__t pl WHERE pl.order_format = 'Ongoing' /* outer /* nested */ */",
-    "SELECT * FROM acq.po_line__t pl WHERE pl.order_format = 'Ongoing' AND \$\$pl.order_format = 'x'\$\$ = 'x'",
-    "SELECT * FROM acq.po_line__t pl WHERE pl.order_format = 'Ongoing' AND \$tag\$pl.order_format = 'x'\$tag\$ = 'x'",
-    "SELECT * FROM acq.po_line__t pl WHERE pl.order_format = 'Electronic Resource' -- pl.order_format = 'x'\n",
+$unsupportedCtes = [
+    "WITH RECURSIVE x AS (SELECT * FROM s.t p WHERE p.c = 'bad') SELECT * FROM x",
+    "WITH x AS MATERIALIZED (SELECT * FROM s.t p WHERE p.c = 'bad') SELECT * FROM x",
+    "WITH x AS NOT MATERIALIZED (SELECT * FROM s.t p WHERE p.c = 'bad') SELECT * FROM x",
 ];
-foreach ($badInputs as $sql) literalAssertSame([], $service->validate($sql, $patterns), 'Malformed or lexically unsupported SQL must return no records: ' . $sql);
+foreach ($unsupportedCtes as $sql) literalAssertSame([], $service->validate($sql, $patterns), 'Unsupported CTE form must skip the statement: ' . $sql);
 
-$flagged = $service->validate("SELECT * FROM acq.po_line__t pl WHERE pl.order_format = 'Ongoing'", $patterns);
-literalAssertSame($record, $flagged[0] ?? null, 'A call must use only its supplied pattern map.');
-literalAssertSame([], $service->validate("SELECT * FROM acq.po_line__t pl WHERE pl.order_format = 'Ongoing'", ['acq.po_line__t' => ['sampleValues' => ['order_format' => ['Ongoing']], 'sampleComplete' => ['order_format' => true]]]), 'A later call must use the newly supplied map.');
-literalAssertSame([], $service->validate("SELECT * FROM acq.po_line__t pl WHERE pl.order_format = 'Ongoing'"), 'An omitted map must return no records.');
-literalAssertSame($record, $service->validate("SELECT * FROM acq.po_line__t pl WHERE pl.order_format = 'Ongoing'", $patterns)[0] ?? null, 'A later call must not reuse prior state.');
+$reviewMap = $patterns;
+$reviewCases = [
+    [1, "SELECT p.\"C\" FROM s.t p WHERE p.c = 'ok' AND p.c = 'bad'", []],
+    [2, "SELECT * FROM s.t p WHERE p.\"flag AND p.c = 'bad'\" AND p.c = 'bad'", []],
+    [3, "SELECT * FROM s.\"T\" p WHERE p.c = 'ok' AND p.c = 'bad'", []],
+    [4, "WITH t(c) AS (VALUES ('ok')) SELECT * FROM t p WHERE p.c = 'ok' AND p.c = 'bad'", []],
+    [5, "SELECT * FROM s.t p JOIN (SELECT 'ok' AS c) AS p ON TRUE WHERE p.c = 'bad'", []],
+    [6, "SELECT * FROM s.t p WHERE TRUE-- AND p.c = 'bad'\n AND p.c = 'bad'", []],
+    [7, "SELECT * FROM s.t p JOIN s.u u ON p.c = 'bad' AND left('xy', 1) = 'x' OR TRUE", []],
+    [8, "WITH ghost AS (SELECT * FROM s.t p WHERE p.c = 'bad') SELECT * FROM s.u l JOIN s.v r ON l.id IS DISTINCT FROM ghost", []],
+    [9, "WITH a AS (SELECT * FROM b), b AS (SELECT * FROM s.t p WHERE p.c = 'bad') SELECT * FROM a", []],
+    [10, "SELECT * FROM s.t p WHERE p.c = 'bad' AND p.case IS NULL OR TRUE", []],
+    [11, "SELECT * FROM s.t p WHERE ARRAY[TRUE AND p.c = 'bad' AND TRUE] = ARRAY[FALSE] AND p.c = 'bad'", []],
+    [12, "SELECT \$é\$a b\$é\$ FROM s.t p WHERE p.c = 'bad'", []],
+    [13, "SELECT * FROM s.t p WHERE p.c = 'bad' AND E'abc\\'", []],
+    [14, "SELECT * FROM s.t p WHERE p.c = 'bad' ORDER BY \"(\", 1)", []],
+    [15, "SELECT * FROM s.t p WHERE p.c IN ('bad',)", []],
+    [16, "WITH needed AS (SELECT * FROM s.t p WHERE p.c = 'bad') SELECT 1 WHERE EXISTS (SELECT 1 FROM needed)", [literalRecord('s.t', 'c', 'bad', ['ok'])]],
+    [17, "SELECT * FROM s.t p LEFT JOIN (SELECT 1 AS n) d ON p.c = 'bad'", [literalRecord('s.t', 'c', 'bad', ['ok'])]],
+    [18, "SELECT * FROM s.t p WHERE CASE WHEN TRUE AND p.c = 'case' AND TRUE THEN TRUE ELSE FALSE END AND TRUE BETWEEN FALSE AND (p.c = 'range') AND NOT (p.c = 'neg')", []],
+    [21, "SELECT * FROM t p WHERE p.c = 'bad'", []],
+];
+$reviewMap['s.t']['sampleValues']['c'] = ['ok'];
+$reviewMap['s.t']['sampleComplete']['c'] = true;
+$reviewMap['s.T'] = literalPattern(['c' => ['ok']]);
+$reviewMap['public.b'] = literalPattern(['c' => ['ok']]);
+$reviewMap['other.t'] = literalPattern(['c' => ['ok']]);
+foreach ($reviewCases as $case) literalAssertSame($case[2], $service->validate($case[1], $reviewMap), 'Review finding #' . $case[0] . ' regression failed.');
+
+$zeroMap = ['s.t' => literalPattern(['c' => ['0']])];
+literalAssertSame([literalRecord('s.t', 'c', '', ['0'])], $service->validate("SELECT * FROM s.t p WHERE p.c = ''", $zeroMap), 'Finding #19: empty string differs from sampled zero.');
+$twoMissing = [literalRecord('s.t', 'c', 'x', ['ok']), literalRecord('s.t', 'c', 'y', ['ok'])];
+literalAssertSame($twoMissing, $service->validate("SELECT * FROM s.t p WHERE p.c IN ('x','y')", ['s.t' => literalPattern(['c' => ['ok']])]), 'Finding #20: every absent IN member is returned.');
+literalAssertSame([], $service->validate("SELECT * FROM t p WHERE p.c = 'bad'", ['s.t' => literalPattern(['c' => ['ok']]), 'other.t' => literalPattern(['c' => ['ok']])]), 'Finding #21: ambiguous unqualified tables are skipped.');
+
+$lexicalCases = [
+    ["SELECT p.\"C\" FROM s.t p WHERE p.c = 'ok' AND p.c = 'bad'", []],
+    ["SELECT * FROM s.t p WHERE p.\"flag AND p.c = 'bad'\" AND p.c = 'bad'", []],
+    ["SELECT * FROM s.\"T\" p WHERE p.c = 'ok' AND p.c = 'bad'", []],
+    ["SELECT * FROM s.t p WHERE TRUE-- AND p.c = 'bad'\n AND p.c = 'bad'", []],
+    ["SELECT * FROM s.t p WHERE ARRAY[TRUE AND p.c = 'bad' AND TRUE] = ARRAY[FALSE] AND p.c = 'bad'", []],
+    ["SELECT \$é\$a b\$é\$ FROM s.t p WHERE p.c = 'bad'", []],
+    ["SELECT * FROM s.t p WHERE p.c = 'bad' AND E'abc\\'", []],
+    ["SELECT * FROM s.t p WHERE p.c = 'bad' ORDER BY \"(\", 1)", []],
+    ["SELECT * FROM s.t p WHERE p.c = 'bad' /* outer /* nested */ */", []],
+    ["SELECT * FROM s.t p WHERE p.c = 'bad' AND U&'text' = 'text'", []],
+];
+foreach ($lexicalCases as $case) literalAssertSame($case[1], $service->validate($case[0], $reviewMap), 'Whole-statement lexical skip failed: ' . $case[0]);
+
+literalAssertSame([], $service->validate('', $patterns), 'Empty SQL must return no records.');
+literalAssertSame([], $service->validate("SELECT * FROM s.t p WHERE p.c = 'bad", $reviewMap), 'Unterminated literal must return no records.');
+literalAssertSame([], $service->validate("SELECT * FROM s.t p WHERE (p.c = 'bad'", $reviewMap), 'Unbalanced punctuation must return no records.');
+literalAssertSame([], $service->validate("SELECT * FROM s.t p WHERE p.c = 'bad'", ['s.t' => literalPattern(['c' => ['bad']])]), 'Each call must use its supplied map.');
+literalAssertSame([literalRecord('s.t', 'c', 'bad', ['ok'])], $service->validate("SELECT * FROM s.t p WHERE p.c = 'bad'", $reviewMap), 'Calls must not retain prior maps.');
+literalAssertSame([], $service->validate("SELECT * FROM s.t p WHERE p.c = 'bad'"), 'An omitted map must return no records.');
 
 fwrite(STDOUT, "LiteralValueValidatorService test passed\n");
