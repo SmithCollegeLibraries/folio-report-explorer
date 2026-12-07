@@ -14,4 +14,13 @@ return [
     'username' => getenv('MYSQL_USER') ?: 'folio_app',
     'password' => getenv('MYSQL_PASSWORD') ?: 'folio_app_pass',
     'charset' => 'utf8mb4',
+    'schemaMap' => [
+        'mysql' => [
+            'class' => 'yii\db\mysql\Schema',
+            'columnSchemaClass' => [
+                'class' => 'yii\db\mysql\ColumnSchema',
+                'disableJsonSupport' => true,
+            ],
+        ],
+    ],
 ];
