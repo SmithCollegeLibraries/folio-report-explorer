@@ -11,6 +11,9 @@ require_once __DIR__ . '/../services/SqlBuilderService.php';
 require_once __DIR__ . '/../services/LdpSqlPolicyService.php';
 require_once __DIR__ . '/../models/ReportTemplate.php';
 require_once __DIR__ . '/../services/MigrationService.php';
+require_once __DIR__ . '/support/SeedSqlLiteralDecoder.php';
+require_once __DIR__ . '/support/ItemCountCampusReportFixture.php';
+require_once __DIR__ . '/support/ItemCountCampusMigrationRunFixture.php';
 
 function rpt044Assert($condition, string $message): void
 {
@@ -20,34 +23,16 @@ function rpt044Assert($condition, string $message): void
     }
 }
 
-function rpt044DecodeMysqlString(string $value): string
-{
-    $decoded = '';
-    $length = strlen($value);
-    for ($index = 0; $index < $length; $index++) {
-        if ($value[$index] !== '\\' || $index + 1 >= $length) {
-            $decoded .= $value[$index];
-            continue;
-        }
-        $index++;
-        switch ($value[$index]) {
-            case '0': $decoded .= "\0"; break;
-            case 'b': $decoded .= "\x08"; break;
-            case 'n': $decoded .= "\n"; break;
-            case 'r': $decoded .= "\r"; break;
-            case 't': $decoded .= "\t"; break;
-            case 'Z': $decoded .= "\x1a"; break;
-            default: $decoded .= $value[$index]; break;
-        }
-    }
-    return $decoded;
-}
-
 function rpt044ParseSqlValues(string $statement): array
 {
     $valuesOffset = strpos($statement, 'VALUES');
+    $columnsStart = strpos($statement, '(', strpos($statement, '`report_templates`'));
+    $columnsEnd = $columnsStart === false ? false : strpos($statement, ')', $columnsStart + 1);
     $offset = $valuesOffset === false ? false : strpos($statement, '(', $valuesOffset + 6);
     rpt044Assert($offset !== false, 'Report 10 seed row has a VALUES clause.');
+    rpt044Assert($columnsEnd !== false && $columnsEnd < $valuesOffset, 'Report 10 seed row declares its columns.');
+    $columns = array_map('trim', explode(',', substr($statement, $columnsStart + 1, $columnsEnd - $columnsStart - 1)));
+    $columns = array_map(function ($column) { return trim($column, " `\t\n\r\0\x0B"); }, $columns);
     $values = [];
     $length = strlen($statement);
     $offset++;
@@ -79,7 +64,7 @@ function rpt044ParseSqlValues(string $statement): array
                 $offset++;
             }
             rpt044Assert($closed, 'Report 10 seed row has closed SQL string values.');
-            $values[] = rpt044DecodeMysqlString($value);
+            $values[] = seedReportPolicyDecode($value);
         } else {
             $valueStart = $offset;
             while ($offset < $length && $statement[$offset] !== ',' && $statement[$offset] !== ')') $offset++;
@@ -92,40 +77,7 @@ function rpt044ParseSqlValues(string $statement): array
         }
         break;
     }
-    return $values;
-}
-
-function rpt044ExpectedSql(bool $oldCampusName = false): string
-{
-    $campusTable = $oldCampusName ? 'inventory."loc-campus__t"' : 'inventory.loccampus__t';
-    return "SELECT\n"
-        . "    mtt.name AS \"Material Type\",\n"
-        . "    lct.name AS \"Campus\",\n"
-        . "    COUNT(it.id) AS \"Item Count\"\n"
-        . "FROM inventory.item__t it\n"
-        . "LEFT JOIN inventory.material_type__t mtt ON it.material_type_id = mtt.id\n"
-        . "LEFT JOIN inventory.location__t llt ON it.effective_location_id = llt.id\n"
-        . "LEFT JOIN {$campusTable} lct ON llt.campus_id = lct.id\n"
-        . "WHERE mtt.name LIKE :materialType\n"
-        . "  AND lct.name LIKE :campusName\n"
-        . "GROUP BY mtt.name, lct.name\n"
-        . "ORDER BY mtt.name";
-}
-
-function rpt044ExpectedParameters(string $campusOptionsSql): array
-{
-    return [
-        [
-            'name' => 'materialType', 'type' => 'text', 'wrap' => 'like', 'label' => 'Material Type',
-            'default' => '', 'required' => false, 'description' => 'Partial match on material type name',
-            'placeholder' => 'Filter by material type',
-        ],
-        [
-            'name' => 'campusName', 'type' => 'select', 'wrap' => 'like', 'label' => 'Campus',
-            'default' => '', 'required' => false, 'description' => 'Filter by campus name',
-            'options_sql' => $campusOptionsSql, 'placeholder' => 'All campuses',
-        ],
-    ];
+    return ['columns' => $columns, 'values' => $values];
 }
 
 $seedSql = file_get_contents(__DIR__ . '/../../mysql/seed_reports.sql');
@@ -138,10 +90,11 @@ foreach (explode('REPLACE INTO `report_templates`', $seedSql) as $statement) {
     }
 }
 rpt044Assert(is_string($reportStatement), 'Find report 10 in the seed file.');
-$rowValues = rpt044ParseSqlValues($reportStatement);
+$parsedSeed = rpt044ParseSqlValues($reportStatement);
+$rowValues = $parsedSeed['values'];
+rpt044Assert(count($rowValues) === count($parsedSeed['columns']), 'Report 10 seed row matches its declared column count.');
 rpt044Assert(count($rowValues) === 12, 'Report 10 seed row retains its 12 original columns.');
-$columns = ['id', 'slug', 'name', 'description', 'category', 'sql_template', 'parameters', 'default_limit', 'is_active', 'created_by', 'created_at', 'updated_at'];
-$report = array_combine($columns, $rowValues);
+$report = array_combine($parsedSeed['columns'], $rowValues);
 $expectedCampusOptions = 'SELECT DISTINCT name AS value, name AS label FROM inventory.loccampus__t ORDER BY name';
 $expectedSeedRow = [
     'id' => '10',
@@ -189,6 +142,8 @@ rpt044Assert(stripos($migration, 'INSERT') === false && stripos($migration, 'REP
 rpt044Assert(substr_count($migration, 'updated_at = updated_at') === 2, 'Both updates preserve the historical timestamp.');
 rpt044Assert(strpos($migrationStatements[0], 'LOCATE(') !== false && strpos($migrationStatements[0], 'sql_template = REPLACE(') !== false, 'The SQL field update is guarded by its own stale fragment.');
 rpt044Assert(strpos($migrationStatements[1], 'JSON_SEARCH(') !== false && strpos($migrationStatements[1], 'JSON_UNQUOTE(') !== false && strpos($migrationStatements[1], 'JSON_SET(') !== false, 'The campusName option path is found, decoded and set through JSON functions.');
+rpt044Assert(strpos($migrationStatements[1], "JSON_SEARCH(parameters, 'all'") !== false && strpos($migrationStatements[1], 'JSON_LENGTH(') !== false && strpos($migrationStatements[1], "COLLATE utf8mb4_general_ci") !== false, 'The option update requires a unique case-insensitive parameter-name match.');
+rpt044Assert(strpos($migrationStatements[1], 'BINARY JSON_EXTRACT') !== false && strpos($migrationStatements[1], 'JSON_QUOTE(JSON_UNQUOTE(') !== false, 'The option update skips lossy JSON decode/re-encode round trips.');
 foreach ($migrationStatements as $statement) {
     rpt044Assert(strpos($statement, "WHERE slug = 'item-count-by-material-and-campus'") !== false, 'Each update selects report 10 by slug.');
 }
@@ -229,6 +184,9 @@ final class Rpt044RecognitionCommand
 
     public function queryOne()
     {
+        rpt044Assert(strpos((string)$this->sql, 'FROM report_templates') !== false, 'Recognition reads report_templates.');
+        rpt044Assert(strpos((string)$this->sql, 'WHERE slug = :slug') !== false, 'Recognition filters by the bound slug.');
+        rpt044Assert(($this->params[':slug'] ?? null) === 'item-count-by-material-and-campus', 'Recognition binds the report slug through :slug.');
         return $this->database->report === null ? false : $this->database->report;
     }
 
@@ -283,212 +241,75 @@ foreach ([
 }
 rpt044Assert($recognize->invoke(null, new Rpt044RecognitionDatabase(null), '076_item_count_campus_table.sql'), 'Recognize 076 when report 10 is absent.');
 
-$migrationFile = [
-    'filename' => '076_item_count_campus_table.sql', 'path' => $migrationPath,
-    'checksum' => hash_file('sha256', $migrationPath),
+function rpt044RunFiles(): array
+{
+    static $directory;
+    if ($directory === null) {
+        $directory = sys_get_temp_dir() . '/rpt044-run-' . bin2hex(random_bytes(5));
+        mkdir($directory);
+        file_put_contents($directory . '/002_earlier_non075.sql', 'SELECT 1;');
+        file_put_contents($directory . '/076_item_count_campus_table.sql', (string)file_get_contents(__DIR__ . '/../../mysql/migrations/076_item_count_campus_table.sql'));
+    }
+    return app\services\MigrationService::discoverMigrationFiles($directory);
+}
+
+function rpt044RunWithWarning(array $report, array $ledger = [], bool $dryRun = false): array
+{
+    $db = new Rpt044RunDatabase($report);
+    $db->ledger = $ledger;
+    $warningPath = sys_get_temp_dir() . '/rpt044-warning-' . bin2hex(random_bytes(5));
+    $previousLog = (string)ini_get('error_log');
+    ini_set('error_log', $warningPath);
+    try {
+        $result = app\services\MigrationService::run($db, dirname(rpt044RunFiles()[0]['path']), $dryRun);
+    } finally {
+        ini_set('error_log', $previousLog);
+    }
+    $warning = is_file($warningPath) ? (string)file_get_contents($warningPath) : '';
+    @unlink($warningPath);
+    return [$db, $result, $warning];
+}
+
+$files = rpt044RunFiles();
+$fileChecksums = array_column($files, 'checksum', 'filename');
+$oldOptions = 'SELECT DISTINCT name AS value, name AS label FROM inventory."loc-campus__t" ORDER BY name';
+$seedStaleReport = [
+    'slug' => 'item-count-by-material-and-campus',
+    'sql_template' => rpt044ExpectedSql(true),
+    'parameters' => json_encode(rpt044ExpectedParameters($oldOptions)),
 ];
-$staleDb = new Rpt044RecognitionDatabase(rpt044MockReport(false, true));
-$staleBaseline = app\services\ItemCountCampusMigrationRecognitionService::baselineCurrentSchema($staleDb, [$migrationFile], false);
-rpt044Assert(($staleBaseline['applied'] ?? []) === ['076_item_count_campus_table.sql'] && empty($staleBaseline['baselined']), 'The empty-ledger baseline applies 076 for a stale report.');
-rpt044Assert(count($staleDb->executedStatements) === 2 && count($staleDb->ledger) === 1, 'The stale empty-ledger baseline executes both 076 statements and records it.');
-$fixedDb = new Rpt044RecognitionDatabase(rpt044MockReport(false, false));
-$fixedBaseline = app\services\ItemCountCampusMigrationRecognitionService::baselineCurrentSchema($fixedDb, [$migrationFile], false);
-rpt044Assert(($fixedBaseline['baselined'] ?? []) === ['076_item_count_campus_table.sql'] && empty($fixedBaseline['applied']), 'The empty-ledger baseline records 076 as baselined for a fixed report.');
-rpt044Assert(empty($fixedDb->executedStatements) && count($fixedDb->ledger) === 1, 'A fixed empty-ledger report skips migration execution.');
-$runnerSource = file_get_contents(__DIR__ . '/../services/MigrationService.php');
-rpt044Assert(strpos($runnerSource, 'ItemCountCampusMigrationRecognitionService::baselineCurrentSchema($db, $files, $dryRun)') !== false, 'The runner routes its empty-ledger path through migration 076 recognition.');
+list($appliedDb, $appliedResult) = rpt044RunWithWarning($seedStaleReport);
+rpt044Assert(($appliedResult['applied'] ?? []) === ['076_item_count_campus_table.sql'], 'The empty-ledger run executes stale 076.');
+rpt044Assert(($appliedResult['baselined'] ?? []) === ['002_earlier_non075.sql'], 'The empty-ledger run baselines an earlier non-075 migration passed beside 076.');
+rpt044Assert($appliedDb->report['sql_template'] === rpt044ExpectedSql(), 'The run persists the repaired report SQL.');
+$persistedParameters = json_decode($appliedDb->report['parameters'], true);
+rpt044Assert($persistedParameters[1]['options_sql'] === 'SELECT DISTINCT name AS value, name AS label FROM inventory.loccampus__t ORDER BY name', 'The run persists the repaired Campus options.');
+$recordedChecksums = array_column($appliedDb->ledger, 'checksum', 'filename');
+rpt044Assert(($recordedChecksums['002_earlier_non075.sql'] ?? null) === $fileChecksums['002_earlier_non075.sql'], 'The empty-ledger run records the earlier migration checksum.');
+rpt044Assert(($recordedChecksums['076_item_count_campus_table.sql'] ?? null) === hash_file('sha256', __DIR__ . '/../../mysql/migrations/076_item_count_campus_table.sql'), 'The empty-ledger run records the exact 076 filename and checksum.');
+$fixedReport = [
+    'slug' => 'item-count-by-material-and-campus', 'sql_template' => rpt044ExpectedSql(),
+    'parameters' => json_encode(rpt044ExpectedParameters('SELECT DISTINCT name AS value, name AS label FROM inventory.loccampus__t ORDER BY name')),
+];
+list($fixedDb, $fixedResult) = rpt044RunWithWarning($fixedReport);
+rpt044Assert(($fixedResult['baselined'] ?? []) === ['002_earlier_non075.sql', '076_item_count_campus_table.sql'], 'The empty-ledger run baselines 076 when both report fields are already fixed.');
+rpt044Assert($fixedDb->report === $fixedReport, 'Baselining fixed 076 leaves the report unchanged.');
+
+$ownerEdited = ['slug' => 'item-count-by-material-and-campus', 'sql_template' => 'SELECT name FROM "inventory"."loc-campus__t"', 'parameters' => '[]'];
+list($emptyOwnerDb, $emptyOwnerResult, $emptyOwnerWarning) = rpt044RunWithWarning($ownerEdited);
+rpt044Assert(!in_array('076_item_count_campus_table.sql', array_column($emptyOwnerDb->ledger, 'filename'), true), 'The empty-ledger run does not record 076 while owner-edited SQL remains stale.');
+rpt044Assert(($emptyOwnerResult['dryRun'] ?? true) === false, 'The empty-ledger stale run continues successfully.');
+rpt044Assert(strpos($emptyOwnerWarning, 'item-count-by-material-and-campus') !== false && strpos($emptyOwnerWarning, 'sql_template') !== false && strpos($emptyOwnerWarning, 'owner repair needed') !== false, 'The empty-ledger run warns with the slug, stale field, and owner repair instruction.');
+$ordinaryLedger = [['filename' => '002_earlier_non075.sql', 'checksum' => $fileChecksums['002_earlier_non075.sql'], 'execution_ms' => 0]];
+list($ordinaryOwnerDb, $ordinaryOwnerResult, $ordinaryOwnerWarning) = rpt044RunWithWarning($ownerEdited, $ordinaryLedger);
+rpt044Assert(!in_array('076_item_count_campus_table.sql', array_column($ordinaryOwnerDb->ledger, 'filename'), true), 'The ordinary-ledger run does not record 076 while owner-edited SQL remains stale.');
+rpt044Assert(($ordinaryOwnerResult['dryRun'] ?? true) === false, 'The ordinary-ledger stale run continues successfully.');
+rpt044Assert(strpos($ordinaryOwnerWarning, 'sql_template') !== false && strpos($ordinaryOwnerWarning, 'owner repair needed') !== false, 'The ordinary-ledger run warns when owner-edited SQL remains stale.');
+list($dryRunDb, $dryRunResult) = rpt044RunWithWarning($seedStaleReport, [], true);
+rpt044Assert(empty($dryRunDb->writes) && empty($dryRunDb->executed) && $dryRunDb->ledger === [] && $dryRunDb->report === $seedStaleReport, 'The empty-ledger dry run leaves report and ledger data unchanged and executes no migrations.');
+$runDirectory = dirname($files[0]['path']);
+@unlink($runDirectory . '/002_earlier_non075.sql');
+@unlink($runDirectory . '/076_item_count_campus_table.sql');
+@rmdir($runDirectory);
 
 echo "PASS: RPT-044 seed, policy, migration risk and recognition checks\n";
-
-$engineConfigs = [
-    'MySQL 8' => [
-        'dsn' => getenv('RPT044_MIGRATION_TEST_MYSQL_ADMIN_DSN'),
-        'user' => getenv('RPT044_MIGRATION_TEST_MYSQL_ADMIN_USER'),
-        'password' => getenv('RPT044_MIGRATION_TEST_MYSQL_ADMIN_PASSWORD'),
-    ],
-    'MariaDB 10.3' => [
-        'dsn' => getenv('RPT044_MIGRATION_TEST_MARIADB_ADMIN_DSN'),
-        'user' => getenv('RPT044_MIGRATION_TEST_MARIADB_ADMIN_USER'),
-        'password' => getenv('RPT044_MIGRATION_TEST_MARIADB_ADMIN_PASSWORD'),
-    ],
-];
-$configuredEngines = [];
-foreach ($engineConfigs as $label => $config) {
-    $present = 0;
-    foreach ($config as $value) if ($value !== false && $value !== '') $present++;
-    if ($present === 0) {
-        fwrite(STDOUT, "SKIP: RPT-044 {$label} engine checks need a disposable admin connection.\n");
-    } elseif ($present !== count($config)) {
-        fwrite(STDERR, "FAIL: {$label} has a partially configured disposable admin connection.\n");
-        exit(1);
-    } else {
-        $configuredEngines[$label] = $config;
-    }
-}
-if (empty($configuredEngines)) {
-    exit(0);
-}
-if (getenv('RPT044_MIGRATION_TEST_ALLOW_SCHEMA_CREATE') !== '1') {
-    fwrite(STDERR, "FAIL: Set RPT044_MIGRATION_TEST_ALLOW_SCHEMA_CREATE=1 to authorize disposable schema creation.\n");
-    exit(1);
-}
-
-function rpt044EngineConnection(string $dsn, string $user, string $password): yii\db\Connection
-{
-    $db = new yii\db\Connection(['dsn' => $dsn, 'username' => $user, 'password' => $password, 'charset' => 'utf8mb4']);
-    $db->open();
-    return $db;
-}
-
-function rpt044EngineSql(bool $old): string
-{
-    return rpt044ExpectedSql($old);
-}
-
-function rpt044EngineParameters(bool $oldCampusOptions, bool $includeOtherParameter): array
-{
-    $oldTable = $oldCampusOptions ? 'inventory."loc-campus__t"' : 'inventory.loccampus__t';
-    $parameters = rpt044ExpectedParameters('SELECT DISTINCT name AS value, name AS label FROM ' . $oldTable . ' ORDER BY name');
-    if ($includeOtherParameter) $parameters[] = ['name' => 'otherFilter', 'options_sql' => 'inventory."loc-campus__t"'];
-    return $parameters;
-}
-
-function rpt044EngineRunMigration($db, string $path): int
-{
-    $changed = 0;
-    foreach (app\services\MigrationService::splitSqlStatements((string)file_get_contents($path)) as $statement) {
-        $changed += (int)$db->createCommand($statement)->execute();
-    }
-    return $changed;
-}
-
-function rpt044EngineFetch($db, string $slug): array
-{
-    return $db->createCommand('SELECT * FROM report_templates WHERE slug = :slug', [':slug' => $slug])->queryOne();
-}
-
-function rpt044EngineInsert($db, array $row): void
-{
-    $db->createCommand()->insert('report_templates', $row)->execute();
-}
-
-function rpt044EngineAssert($condition, string $message): void
-{
-    if (!$condition) throw new RuntimeException($message);
-}
-
-$engineFailures = [];
-foreach ($configuredEngines as $label => $config) {
-    $admin = null;
-    $appDb = null;
-    $schema = 'rpt044_' . bin2hex(random_bytes(6));
-    $appUser = 'rpt044_' . bin2hex(random_bytes(5));
-    $appPassword = bin2hex(random_bytes(16));
-    try {
-        rpt044EngineAssert(preg_match('/(?:^|;)dbname=/i', (string)$config['dsn']) !== 1, $label . ' admin DSN must omit dbname.');
-        $admin = rpt044EngineConnection((string)$config['dsn'], (string)$config['user'], (string)$config['password']);
-        $admin->createCommand('CREATE DATABASE `' . $schema . '` CHARACTER SET utf8mb4')->execute();
-        $admin->createCommand("CREATE USER '" . $appUser . "'@'%' IDENTIFIED BY '" . $appPassword . "'")->execute();
-        $admin->createCommand('GRANT SELECT, INSERT, UPDATE, DELETE ON `' . $schema . '`.* TO ' . "'" . $appUser . "'@'%'")->execute();
-        $appDb = rpt044EngineConnection(rtrim((string)$config['dsn'], ';') . ';dbname=' . $schema, $appUser, $appPassword);
-        $admin->createCommand('CREATE TABLE `' . $schema . '`.report_templates ('
-            . 'id INT NOT NULL PRIMARY KEY, slug VARCHAR(150) NOT NULL UNIQUE, name VARCHAR(255) NOT NULL, '
-            . 'description TEXT NOT NULL, category VARCHAR(80) NOT NULL, sql_template LONGTEXT NOT NULL, '
-            . 'parameters LONGTEXT NOT NULL, default_limit INT NOT NULL, is_active TINYINT NOT NULL, '
-            . 'created_by VARCHAR(20) NOT NULL, created_at DATETIME NOT NULL, '
-            . 'updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP'
-            . ') ENGINE=InnoDB DEFAULT CHARSET=utf8mb4')->execute();
-
-        $campusOptions = 'SELECT DISTINCT name AS value, name AS label FROM inventory."loc-campus__t" ORDER BY name';
-        $seedParameters = rpt044ExpectedParameters($campusOptions);
-        $report10 = [
-            'id' => 10, 'slug' => 'item-count-by-material-and-campus',
-            'name' => 'Item Count by Material Type and Campus',
-            'description' => 'Counts items grouped by material type and campus. Select a campus or filter by material type.',
-            'category' => 'inventory', 'sql_template' => rpt044EngineSql(true),
-            'parameters' => json_encode($seedParameters), 'default_limit' => 10000,
-            'is_active' => 1, 'created_by' => 'manual', 'created_at' => '2026-02-17 21:14:55',
-            'updated_at' => '2026-02-17 21:44:10',
-        ];
-        rpt044EngineInsert($appDb, $report10);
-        $before = rpt044EngineFetch($appDb, 'item-count-by-material-and-campus');
-        $beforeParameters = json_decode($before['parameters'], true);
-        rpt044EngineAssert(strpos($before['sql_template'], 'loc-campus__t') !== false
-            && $beforeParameters[1]['options_sql'] === $campusOptions, $label . ' fixture begins with both 945f431 references.');
-        rpt044EngineAssert($before['sql_template'] === rpt044EngineSql(true)
-            && $beforeParameters === $seedParameters, $label . ' fixture matches the complete 945f431 report 10 definition.');
-
-        $unrelated = $beforeParameters;
-        $unrelated[] = ['name' => 'otherFilter', 'options_sql' => 'inventory."loc-campus__t"'];
-        $appDb->createCommand()->update('report_templates', [
-            'parameters' => json_encode($unrelated), 'updated_at' => $report10['updated_at'],
-        ], ['slug' => 'item-count-by-material-and-campus'])->execute();
-        $otherReport = [
-            'id' => 11, 'slug' => 'rpt044-unrelated-report', 'name' => 'Synthetic Other Report',
-            'description' => 'Synthetic fixture.', 'category' => 'inventory',
-            'sql_template' => 'SELECT * FROM inventory."loc-campus__t"',
-            'parameters' => json_encode(rpt044EngineParameters(true, false)), 'default_limit' => 100,
-            'is_active' => 1, 'created_by' => 'manual', 'created_at' => '2026-02-17 21:14:55',
-            'updated_at' => '2026-02-17 21:44:10',
-        ];
-        rpt044EngineInsert($appDb, $otherReport);
-        $otherBefore = rpt044EngineFetch($appDb, 'rpt044-unrelated-report');
-        $currentBefore = rpt044EngineFetch($appDb, 'item-count-by-material-and-campus');
-        $changed = rpt044EngineRunMigration($appDb, $migrationPath);
-        $fixed = rpt044EngineFetch($appDb, 'item-count-by-material-and-campus');
-        $fixedParameters = json_decode($fixed['parameters'], true);
-        $expectedParameters = $unrelated;
-        $expectedParameters[1]['options_sql'] = 'SELECT DISTINCT name AS value, name AS label FROM inventory.loccampus__t ORDER BY name';
-        rpt044EngineAssert($changed === 2, $label . ' updates the two stale report fields independently.');
-        rpt044EngineAssert($fixed['sql_template'] === rpt044ExpectedSql(), $label . ' repairs the report SQL exactly.');
-        rpt044EngineAssert($fixedParameters === $expectedParameters, $label . ' changes only campusName.options_sql and preserves other parameters.');
-        rpt044EngineAssert((int)$appDb->createCommand("SELECT JSON_VALID(parameters) FROM report_templates WHERE slug = 'item-count-by-material-and-campus'")->queryScalar() === 1, $label . ' keeps parameters valid JSON.');
-        foreach (['id', 'slug', 'name', 'description', 'category', 'default_limit', 'is_active', 'created_by', 'created_at', 'updated_at'] as $column) {
-            rpt044EngineAssert($fixed[$column] === $currentBefore[$column], $label . ' preserves report column ' . $column . '.');
-        }
-        rpt044EngineAssert(rpt044EngineFetch($appDb, 'rpt044-unrelated-report') === $otherBefore, $label . ' leaves another report containing the old name untouched.');
-        $secondRun = rpt044EngineRunMigration($appDb, $migrationPath);
-        rpt044EngineAssert($secondRun === 0, $label . ' changes zero rows on a second run.');
-
-        foreach ([
-            ['sql' => false, 'options' => true, 'expected' => 1],
-            ['sql' => true, 'options' => false, 'expected' => 1],
-        ] as $case) {
-            $caseParameters = rpt044EngineParameters($case['options'], true);
-            $appDb->createCommand()->update('report_templates', [
-                'sql_template' => rpt044EngineSql($case['sql']), 'parameters' => json_encode($caseParameters),
-                'updated_at' => $report10['updated_at'],
-            ], ['slug' => 'item-count-by-material-and-campus'])->execute();
-            $oneSidedBefore = rpt044EngineFetch($appDb, 'item-count-by-material-and-campus');
-            $oneSidedChanged = rpt044EngineRunMigration($appDb, $migrationPath);
-            $oneSidedAfter = rpt044EngineFetch($appDb, 'item-count-by-material-and-campus');
-            $oneSidedParameters = json_decode($oneSidedAfter['parameters'], true);
-            rpt044EngineAssert($oneSidedChanged === $case['expected'], $label . ' repairs a one-sided stale field.');
-            rpt044EngineAssert($oneSidedAfter['sql_template'] === rpt044ExpectedSql(), $label . ' leaves the corrected SQL field intact.');
-            rpt044EngineAssert($oneSidedParameters[1]['options_sql'] === 'SELECT DISTINCT name AS value, name AS label FROM inventory.loccampus__t ORDER BY name', $label . ' leaves the corrected Campus option intact.');
-            rpt044EngineAssert($oneSidedParameters[2]['options_sql'] === 'inventory."loc-campus__t"', $label . ' leaves the unrelated parameter text unchanged.');
-            rpt044EngineAssert($oneSidedAfter['updated_at'] === $oneSidedBefore['updated_at'], $label . ' preserves updated_at for a one-sided repair.');
-        }
-
-        $appDb->createCommand()->delete('report_templates', ['slug' => 'item-count-by-material-and-campus'])->execute();
-        rpt044EngineAssert(rpt044EngineRunMigration($appDb, $migrationPath) === 0, $label . ' tolerates a missing report row.');
-        $appDb->close();
-        $appDb = null;
-    } catch (Throwable $error) {
-        $engineFailures[] = $label . ': ' . get_class($error) . ': ' . $error->getMessage();
-    } finally {
-        if ($appDb !== null) $appDb->close();
-        if ($admin !== null) {
-            try { $admin->createCommand("DROP USER IF EXISTS '" . $appUser . "'@'%'")->execute(); } catch (Throwable $ignored) {}
-            try { $admin->createCommand('DROP DATABASE IF EXISTS `' . $schema . '`')->execute(); } catch (Throwable $ignored) {}
-            $admin->close();
-        }
-    }
-}
-if (!empty($engineFailures)) {
-    foreach ($engineFailures as $failure) fwrite(STDERR, 'FAIL: ' . $failure . "\n");
-    exit(1);
-}
-if (!empty($configuredEngines)) {
-    fwrite(STDOUT, 'PASS: RPT-044 migration engine checks on ' . implode(', ', array_keys($configuredEngines)) . ".\n");
-}

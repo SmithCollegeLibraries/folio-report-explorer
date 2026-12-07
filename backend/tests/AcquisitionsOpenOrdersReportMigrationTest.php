@@ -47,6 +47,8 @@ acquisitionsMigrationAssert(
 );
 
 $files = app\services\MigrationService::discoverMigrationFiles();
-acquisitionsMigrationAssert(in_array('075_weeding.sql', array_column($files, 'filename'), true), 'Migration 075 remains discoverable.');
+$filenames = array_column($files, 'filename');
+acquisitionsMigrationAssert(in_array('048_quarterly_open_orders_report.sql', $filenames, true), 'Migration 048 remains discoverable.');
+acquisitionsMigrationAssert(in_array('056_open_order_report_expansion.sql', $filenames, true), 'Migration 056 remains discoverable.');
 
 echo "Acquisitions open-orders migration recognition checks passed\n";

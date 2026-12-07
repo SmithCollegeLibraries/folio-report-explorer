@@ -9,28 +9,49 @@ final class ItemCountCampusMigrationRecognitionService
 
     public static function migrationAppearsApplied($db): bool
     {
+        return empty(self::staleFields($db));
+    }
+
+    public static function warnIfUnapplied($db): bool
+    {
+        $fields = self::staleFields($db);
+        if (empty($fields)) {
+            return true;
+        }
+        error_log(
+            'WARNING: Report slug ' . self::REPORT_SLUG . ' still references loc-campus__t in '
+                . implode(', ', $fields) . '; owner repair needed.'
+        );
+        return false;
+    }
+
+    private static function staleFields($db): array
+    {
         $report = $db->createCommand(
             'SELECT sql_template, parameters FROM report_templates WHERE slug = :slug',
             [':slug' => self::REPORT_SLUG]
         )->queryOne();
         if (!is_array($report)) {
-            return true;
+            return [];
         }
+        $fields = [];
         if (strpos((string)($report['sql_template'] ?? ''), 'loc-campus__t') !== false) {
-            return false;
+            $fields[] = 'sql_template';
         }
 
         $parameters = json_decode((string)($report['parameters'] ?? ''), true);
         if (!is_array($parameters)) {
-            return false;
+            $fields[] = 'parameters';
+            return $fields;
         }
         foreach ($parameters as $parameter) {
             if (is_array($parameter) && ($parameter['name'] ?? '') === 'campusName'
                 && strpos((string)($parameter['options_sql'] ?? ''), 'loc-campus__t') !== false) {
-                return false;
+                $fields[] = 'campusName.options_sql';
+                break;
             }
         }
-        return true;
+        return $fields;
     }
 
     public static function baselineCurrentSchema($db, array $files, bool $dryRun): array
@@ -54,6 +75,9 @@ final class ItemCountCampusMigrationRecognitionService
             if (!$dryRun) {
                 $started = microtime(true);
                 MigrationService::executeMigrationFile($db, $campusFile);
+                if (!self::warnIfUnapplied($db)) {
+                    return $result;
+                }
                 $db->createCommand()->insert('schema_migrations', [
                     'filename' => $campusFile['filename'], 'checksum' => $campusFile['checksum'],
                     'execution_ms' => (int)round((microtime(true) - $started) * 1000),

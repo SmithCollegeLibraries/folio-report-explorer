@@ -9,6 +9,7 @@ require __DIR__ . '/../vendor/yiisoft/yii2/Yii.php';
 require_once __DIR__ . '/../services/FolioSchemaService.php';
 require_once __DIR__ . '/../services/SqlBuilderService.php';
 require_once __DIR__ . '/../services/LdpSqlPolicyService.php';
+require_once __DIR__ . '/support/SeedSqlLiteralDecoder.php';
 
 use app\commands\ExportWorkerController;
 use app\models\QueryJob;
@@ -36,31 +37,6 @@ class SeedReportPolicyJob extends QueryJob
     {
         return [];
     }
-}
-
-function seedReportPolicyDecode(string $value): string
-{
-    $value = str_replace("''", "'", $value);
-    $decoded = '';
-    $length = strlen($value);
-    for ($index = 0; $index < $length; $index++) {
-        if ($value[$index] !== '\\' || $index + 1 >= $length) {
-            $decoded .= $value[$index];
-            continue;
-        }
-
-        $index++;
-        switch ($value[$index]) {
-            case '0': $decoded .= "\0"; break;
-            case 'b': $decoded .= "\x08"; break;
-            case 'n': $decoded .= "\n"; break;
-            case 'r': $decoded .= "\r"; break;
-            case 't': $decoded .= "\t"; break;
-            case 'Z': $decoded .= "\x1a"; break;
-            default: $decoded .= $value[$index]; break;
-        }
-    }
-    return $decoded;
 }
 
 function seedReportPolicyAssertSame($expected, $actual, string $message): void
