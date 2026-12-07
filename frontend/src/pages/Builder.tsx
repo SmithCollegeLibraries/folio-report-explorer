@@ -10,6 +10,7 @@ import {
   saveQuery,
 } from '../api/client';
 import { useJobPolling } from '../hooks/useJobPolling';
+import { useTableLinkStatus } from '../hooks/useTableLinkStatus';
 import RelationshipPanel from '../components/RelationshipPanel';
 import BuilderGraph from '../components/BuilderGraph';
 import TableBrowser from '../components/TableBrowser';
@@ -135,6 +136,7 @@ export default function Builder() {
   // Fetch table details
   const [tableDetails, setTableDetails] = useState<Record<string, TableDetail>>({});
   const [tableDetailErrors, setTableDetailErrors] = useState<Record<string, string>>({});
+  const tableLinkStatuses = useTableLinkStatus(selectedTables, tableDetails, tableDetailErrors);
   const fetchedRef = useRef<Set<string>>(new Set());
   const detailRequestVersionsRef = useRef<Record<string, number>>({});
   const selectedTablesRef = useRef(selectedTables);
@@ -711,6 +713,7 @@ export default function Builder() {
                 tables={schemaData?.tables || {}}
                 selectedTables={selectedTables}
                 tableDetails={tableDetails}
+                tableLinkStatuses={tableLinkStatuses}
                 onAddTable={toggleTable}
                 onRemoveTable={removeTable}
               />
@@ -719,6 +722,15 @@ export default function Builder() {
                 selectedTables={selectedTables}
                 tableDetails={tableDetails}
                 tables={schemaData?.tables || {}}
+                detailsLoading={selectedTables.some((table) => (
+                  tableLinkStatuses[table] === 'loading'
+                  || tableLinkStatuses[table] === 'still-loading'
+                ))}
+                discoveryLoading={joinDiscoveryLoading || (
+                  selectedTables.length > 1
+                  && resolvedJoinTopologySignature !== selectedTableTopologySignature
+                )}
+                defaultJoins={resolvedDefaultJoins}
                 onShowGraph={() => setGraphOpen(true)}
               />
             )}
@@ -965,6 +977,7 @@ export default function Builder() {
               <BuilderGraph
                 selectedTables={selectedTables}
                 tableDetails={tableDetails}
+                tableLinkStatuses={tableLinkStatuses}
                 tables={schemaData?.tables || {}}
                 onAddTable={toggleTable}
                 onRemoveTable={removeTable}

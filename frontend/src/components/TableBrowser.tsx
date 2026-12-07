@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import type { TableDetail, TableSummary } from '../types';
+import type { TableLinkStatus } from '../hooks/useTableLinkStatus';
 import {
   Search, ChevronRight, ChevronDown, Check, Plus, Link2, Database,
 } from 'lucide-react';
@@ -13,6 +14,7 @@ interface Props {
   tables: Record<string, TableSummary>;
   selectedTables: string[];
   tableDetails: Record<string, TableDetail>;
+  tableLinkStatuses?: Record<string, TableLinkStatus>;
   onAddTable: (name: string) => void;
   onRemoveTable: (name: string) => void;
 }
@@ -51,6 +53,7 @@ export default function TableBrowser({
   tables,
   selectedTables,
   tableDetails,
+  tableLinkStatuses = {},
   onAddTable,
   onRemoveTable,
 }: Props) {
@@ -106,6 +109,14 @@ export default function TableBrowser({
     () => new Set(connectedTables.map((ct) => ct.name)),
     [connectedTables],
   );
+
+  const linkStatusMessages = selectedTables.flatMap((table) => {
+    const status = tableLinkStatuses[table];
+    if (status === 'loading') return [{ table, text: 'Loading links…' }];
+    if (status === 'still-loading') return [{ table, text: 'Still loading links…' }];
+    if (status === 'failed') return [{ table, text: "Links couldn't be loaded" }];
+    return [];
+  });
 
   const subtableCount = useMemo(
     () => Object.values(tables).filter((t) => t.type === 'SUBTABLE').length,
@@ -220,13 +231,22 @@ export default function TableBrowser({
       {/* Scrollable list */}
       <div className="flex-1 overflow-y-auto">
         {/* Connected Tables section */}
-        {connectedTables.length > 0 && !search && (
+        {(linkStatusMessages.length > 0 || (connectedTables.length > 0 && !search)) && (
           <div className="border-b">
             <div className="px-3 py-1.5 text-[10px] font-bold text-emerald-700 bg-emerald-50 uppercase tracking-wider flex items-center gap-1">
               <Link2 size={10} />
-              Connected Tables ({connectedTables.length})
+              Connected Tables{linkStatusMessages.length === 0 ? ` (${connectedTables.length})` : ''}
             </div>
-            {connectedTables.slice(0, 12).map((ct) => {
+            {linkStatusMessages.map(({ table, text }) => (
+              <div
+                key={table}
+                role="status"
+                className="px-3 py-1.5 text-[10px] text-gray-500"
+              >
+                {text} <span className="font-mono">{shortName(table)}</span>
+              </div>
+            ))}
+            {!search && connectedTables.slice(0, 12).map((ct) => {
               const info = tables[ct.name];
               const physicalName = sqlName(ct.name, info);
               const alias = aliasName(ct.name, info);
@@ -253,7 +273,7 @@ export default function TableBrowser({
               </button>
               );
             })}
-            {connectedTables.length > 12 && (
+            {!search && connectedTables.length > 12 && (
               <div className="px-3 py-1 text-[10px] text-gray-400 text-center">
                 +{connectedTables.length - 12} more
               </div>

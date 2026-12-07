@@ -1,11 +1,14 @@
 import { useMemo } from 'react';
-import type { TableDetail, TableSummary } from '../types';
+import type { CanonicalJoinEdge, TableDetail, TableSummary } from '../types';
 import { ArrowRight, Table2, Key, Link2, ChevronRight, Maximize2 } from 'lucide-react';
 
 interface Props {
   selectedTables: string[];
   tableDetails: Record<string, TableDetail>;
   tables: Record<string, TableSummary>;
+  detailsLoading?: boolean;
+  discoveryLoading?: boolean;
+  defaultJoins?: CanonicalJoinEdge[];
   onShowGraph?: () => void;
 }
 
@@ -25,6 +28,9 @@ export default function RelationshipPanel({
   selectedTables,
   tableDetails,
   tables,
+  detailsLoading = false,
+  discoveryLoading = false,
+  defaultJoins = [],
   onShowGraph,
 }: Props) {
   // Compute FK relationships between selected tables only
@@ -52,6 +58,11 @@ export default function RelationshipPanel({
     }
     return rels;
   }, [selectedTables, tableDetails]);
+
+  const selectedSet = new Set(selectedTables);
+  const throughTables = [...new Set(defaultJoins.flatMap((join) => (
+    [join.from_table, join.to_table].filter((table) => !selectedSet.has(table))
+  )))];
 
   if (selectedTables.length === 0) {
     return (
@@ -150,6 +161,12 @@ export default function RelationshipPanel({
       </div>
 
       {/* Relationships section */}
+      {throughTables.length > 0 && !discoveryLoading && (
+        <div role="status" className="mx-3 mb-3 text-xs text-gray-500">
+          These tables connect through {throughTables.map(shortName).join(', ')}.
+        </div>
+      )}
+
       {relationships.length > 0 && (
         <div className="px-3 pb-3">
           <div className="text-[10px] font-bold text-gray-500 uppercase tracking-wider mb-2 flex items-center gap-1">
@@ -188,7 +205,11 @@ export default function RelationshipPanel({
       )}
 
       {/* No relationships warning */}
-      {selectedTables.length > 1 && relationships.length === 0 && (
+      {selectedTables.length > 1
+        && relationships.length === 0
+        && !detailsLoading
+        && !discoveryLoading
+        && defaultJoins.length === 0 && (
         <div className="mx-3 mb-3 p-3 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-700">
           <p className="font-medium mb-1">No direct relationships found</p>
           <p className="text-amber-600">

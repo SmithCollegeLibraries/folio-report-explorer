@@ -4,10 +4,15 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Edge, Node } from '@xyflow/react';
 import type { CanonicalRelationship, TableDetail, TableSummary } from '../types';
+import type { TableLinkStatus } from '../hooks/useTableLinkStatus';
 import BuilderGraph from './BuilderGraph';
 import { layoutRelationshipGraph } from './builderGraphLayout';
 import { reconcileUserArrangedNodes } from './builderGraphPositions';
-import type { RelationshipGroups, RelationshipOverrides } from './builderRelationships';
+import {
+  groupDirectRelationships,
+  type RelationshipGroups,
+  type RelationshipOverrides,
+} from './builderRelationships';
 
 const flowHarness = vi.hoisted(() => ({
   fitView: vi.fn(),
@@ -65,9 +70,7 @@ vi.mock('@xyflow/react', async () => {
                   props.onNodeDoubleClick as ((event: React.MouseEvent, node: Node) => void) | undefined
                 )?.(event, node)}
               >
-                {NodeComponent
-                  ? <NodeComponent data={node.data} />
-                  : (typeof node.data.label === 'string' ? node.data.label : '')}
+                {NodeComponent ? <NodeComponent data={node.data} /> : node.data.label as React.ReactNode}
               </div>
             );
           })}
@@ -174,13 +177,17 @@ const graphElementWithData = (
   selectedTables: string[],
   nextTableDetails: Record<string, TableDetail>,
   nextTables: Record<string, TableSummary>,
+  tableLinkStatuses: Record<string, TableLinkStatus> = {},
+  relationshipGroups?: RelationshipGroups,
 ) => (
   <BuilderGraph
     selectedTables={selectedTables}
     tableDetails={nextTableDetails}
+    tableLinkStatuses={tableLinkStatuses}
     tables={nextTables}
     onAddTable={vi.fn()}
     onRemoveTable={vi.fn()}
+    relationshipGroups={relationshipGroups}
   />
 );
 
@@ -469,6 +476,88 @@ afterEach(() => {
 });
 
 describe('BuilderGraph layout behavior', () => {
+  it('shows pending and failed links, then reports an empty loaded table', async () => {
+    const view = render(graphElementWithData(['items'], {}, tables, { items: 'loading' }));
+
+    expect(screen.getByRole('status')).toHaveTextContent('Loading links…');
+    expect(screen.queryByText('No linked tables')).not.toBeInTheDocument();
+
+    view.rerender(graphElementWithData(['items'], {}, tables, { items: 'failed' }));
+    expect(screen.getByRole('status')).toHaveTextContent("Links couldn't be loaded");
+
+    view.rerender(graphElementWithData(
+      ['items'],
+      { items: { relationships: { parents: [], children: [] } } as unknown as TableDetail },
+      tables,
+      { items: 'loaded' },
+    ));
+    expect(screen.getByRole('status')).toHaveTextContent('No linked tables');
+  });
+
+  it('removes the pending mark when links arrive and lays out the changed size once', async () => {
+    const selectedTables = ['items', 'holdings'];
+    const pending = render(graphElementWithData(
+      selectedTables,
+      {},
+      tables,
+      { items: 'loading' },
+    ));
+
+    expect(screen.getByRole('status')).toHaveTextContent('Loading links…');
+    await waitFor(() => expect(layoutRelationshipGraph).toHaveBeenCalledTimes(1));
+    act(() => {
+      const onNodesChange = flowHarness.latestProps?.onNodesChange as (changes: unknown[]) => void;
+      onNodesChange([
+        { id: 'items', type: 'dimensions', dimensions: { width: 220, height: 60 } },
+        { id: 'holdings', type: 'dimensions', dimensions: { width: 220, height: 40 } },
+      ]);
+    });
+    await waitFor(() => expect(layoutRelationshipGraph).toHaveBeenCalledTimes(2));
+
+    const linkedDetails = {
+      items: {
+        relationships: {
+          parents: [{ local_column: 'holdings_record_id', parent_table: 'holdings', parent_column: 'id' }],
+          children: [],
+        },
+      },
+      holdings: {
+        relationships: {
+          parents: [],
+          children: [{ child_table: 'items', child_column: 'holdings_record_id', local_column: 'id' }],
+        },
+      },
+    } as unknown as Record<string, TableDetail>;
+    pending.rerender(graphElementWithData(
+      selectedTables,
+      linkedDetails,
+      tables,
+      { items: 'loaded', holdings: 'loaded' },
+      groupDirectRelationships(linkedDetails, selectedTables),
+    ));
+
+    await waitFor(() => {
+      expect(screen.queryByRole('status')).not.toBeInTheDocument();
+      expect((flowHarness.latestProps?.edges as Edge[]).length).toBeGreaterThan(0);
+    });
+    await waitFor(() => expect(layoutRelationshipGraph).toHaveBeenCalledTimes(3));
+
+    act(() => {
+      const onNodesChange = flowHarness.latestProps?.onNodesChange as (changes: unknown[]) => void;
+      onNodesChange([
+        { id: 'items', type: 'dimensions', dimensions: { width: 220, height: 40 } },
+      ]);
+    });
+    await waitFor(() => expect(layoutRelationshipGraph).toHaveBeenCalledTimes(4));
+    act(() => {
+      const onNodesChange = flowHarness.latestProps?.onNodesChange as (changes: unknown[]) => void;
+      onNodesChange([
+        { id: 'items', type: 'dimensions', dimensions: { width: 220, height: 40 } },
+      ]);
+    });
+    expect(layoutRelationshipGraph).toHaveBeenCalledTimes(4);
+  });
+
   it('renders selected and suggested table names without clipping', async () => {
     render(longTableGraphElement());
 

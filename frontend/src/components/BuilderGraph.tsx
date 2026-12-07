@@ -15,6 +15,7 @@ import {
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import type { TableDetail, TableSummary } from '../types';
+import type { TableLinkStatus } from '../hooks/useTableLinkStatus';
 import {
   activeRelationship,
   type RelationshipGroups,
@@ -31,6 +32,7 @@ import { createSubtableGroupGraph, groupConnectedTables } from './builderGraphSu
 interface Props {
   selectedTables: string[];
   tableDetails: Record<string, TableDetail>;
+  tableLinkStatuses?: Record<string, TableLinkStatus>;
   tables: Record<string, TableSummary>;
   onAddTable: (name: string) => void;
   onRemoveTable: (name: string) => void;
@@ -62,17 +64,28 @@ function graphNodeMeasurementSignature(nodes: Node[]): string {
 }
 
 function graphNodePresentationSignature(nodes: Node[]): string {
-  return JSON.stringify(nodes.map(({ id, type, data, style }) => ({ id, type, data, style })));
+  return JSON.stringify(nodes.map(({ id, type, data, style }) => {
+    const { label, ...nodeData } = data;
+    return {
+      id,
+      type,
+      data: nodeData,
+      label: typeof label === 'string' ? label : data.statusText,
+      style,
+    };
+  }));
 }
 
 type LayoutMode = 'automatic' | 'user-arranged';
 const emptyRelationshipGroups: RelationshipGroups = {};
 const emptyRelationshipOverrides: RelationshipOverrides = {};
+const emptyTableLinkStatuses: Record<string, TableLinkStatus> = {};
 const ignoreRelationshipChange = () => undefined;
 
 function BuilderGraphCanvas({
   selectedTables,
   tableDetails,
+  tableLinkStatuses = emptyTableLinkStatuses,
   tables,
   onAddTable,
   onRemoveTable,
@@ -93,9 +106,34 @@ function BuilderGraphCanvas({
 
     // Selected table nodes
     for (const t of selectedTables) {
+      const linkStatus = tableLinkStatuses[t];
+      let linkStatusText: string | null = null;
+      if (linkStatus === 'loading') linkStatusText = 'Loading links…';
+      if (linkStatus === 'still-loading') linkStatusText = 'Still loading links…';
+      if (linkStatus === 'failed') linkStatusText = "Links couldn't be loaded";
+      if (linkStatus === 'loaded') {
+        const relationships = tableDetails[t]?.relationships;
+        if ((relationships?.parents.length ?? 0) === 0
+            && (relationships?.children.length ?? 0) === 0) {
+          linkStatusText = 'No linked tables';
+        }
+      }
+
       nodes.push({
         id: t,
-        data: { label: shortName(t), isSelected: true, tableName: t },
+        data: {
+          label: linkStatusText ? (
+            <span className="flex flex-col items-center">
+              <span>{shortName(t)}</span>
+              <span role="status" className="text-[10px] font-normal opacity-80">
+                {linkStatusText}
+              </span>
+            </span>
+          ) : shortName(t),
+          isSelected: true,
+          statusText: linkStatusText,
+          tableName: t,
+        },
         position: { x: 60, y: 60 },
         type: 'default',
         style: {
@@ -241,6 +279,7 @@ function BuilderGraphCanvas({
     selectedTables,
     subtableGroups,
     tableDetails,
+    tableLinkStatuses,
   ]);
 
   const [nodes, setNodes, onNodesChange] = useNodesState(graphNodes);
