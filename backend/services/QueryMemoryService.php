@@ -257,6 +257,8 @@ class QueryMemoryService
             }
             $generationId = trim((string)($generation['id'] ?? ''));
             $provenance = self::decodeObject($generation['provenance_json'] ?? null);
+            $confidenceEvidence = self::decodeObject($generation['confidence_evidence_json'] ?? null);
+            $literalValueWarning = $confidenceEvidence['literalValueWarning'] ?? null;
             $schemaMetadata = is_array($provenance['schemaMetadata'] ?? null)
                 ? $provenance['schemaMetadata']
                 : [];
@@ -298,6 +300,10 @@ class QueryMemoryService
                 'userId' => $generation['user_id'] ?? null,
                 'generationProvenance' => $generationProvenance,
                 'sqlHash' => $sqlHash,
+                'literalValueWarning' => is_array($literalValueWarning)
+                    && isset($literalValueWarning['count'])
+                    && is_int($literalValueWarning['count'])
+                    && $literalValueWarning['count'] >= 1,
                 'resultAccuracy' => $feedback['result_accuracy'] ?? null,
                 'accurateFeedbackUserIds' => $accurateFeedbackUserIds,
                 'adminReuseApprovedAt' => $feedback['admin_reuse_approved_at'] ?? null,
@@ -579,7 +585,7 @@ class QueryMemoryService
         $neutral = null;
         foreach ($rows as $row) {
             $accuracy = strtolower(trim((string)($row['result_accuracy'] ?? '')));
-            if ($accuracy === 'accurate' && !empty($row['admin_reuse_approved_at'])) {
+            if (self::isAdministratorApproved($accuracy, $row['admin_reuse_approved_at'] ?? null)) {
                 return $row;
             }
             if ($accuracy === 'accurate' && $accurate === null) {
@@ -681,6 +687,12 @@ class QueryMemoryService
         if (!self::candidateSqlIsAllowed((string)($candidate['sql'] ?? $candidate['generatedSql'] ?? ''))) {
             return 'candidate_policy_failed';
         }
+        if (!empty($candidate['literalValueWarning']) && !self::isAdministratorApproved(
+            $candidate['resultAccuracy'] ?? null,
+            $candidate['adminReuseApprovedAt'] ?? null
+        )) {
+            return 'literal_value_warning';
+        }
         return null;
     }
 
@@ -698,7 +710,7 @@ class QueryMemoryService
                 'reason' => 'explicit_suppression',
                 'scopeFingerprint' => $request['scopeFingerprint'] ?? null,
             ]));
-        } elseif ($reason === 'candidate_policy_failed') {
+        } elseif (in_array($reason, ['candidate_policy_failed', 'literal_value_warning'], true)) {
             self::recordCandidateRejected($candidate, $reason, $stage);
         }
     }
@@ -712,11 +724,14 @@ class QueryMemoryService
         if ($provenance !== 'ai_built') {
             return null;
         }
+        if (self::isAdministratorApproved(
+            $candidate['resultAccuracy'] ?? null,
+            $candidate['adminReuseApprovedAt'] ?? null
+        )) {
+            return 'administrator_approved';
+        }
         if (strtolower(trim((string)($candidate['resultAccuracy'] ?? ''))) !== 'accurate') {
             return null;
-        }
-        if (self::hasAdministratorApproval($candidate)) {
-            return 'administrator_approved';
         }
         $requestUserId = self::normalizedUserId($request['userId'] ?? null);
         return $requestUserId !== null
@@ -736,7 +751,10 @@ class QueryMemoryService
         }
 
         $accuracy = strtolower(trim((string)($candidate['resultAccuracy'] ?? '')));
-        if ($accuracy === 'accurate' && self::hasAdministratorApproval($candidate)) {
+        if (self::isAdministratorApproved(
+            $candidate['resultAccuracy'] ?? null,
+            $candidate['adminReuseApprovedAt'] ?? null
+        )) {
             return ['rank' => self::TIER_ADMIN_APPROVED, 'name' => 'administrator_approved'];
         }
         if ($accuracy === 'accurate') {
@@ -831,9 +849,10 @@ class QueryMemoryService
         return self::TIER_SAME_USER_ACCURATE;
     }
 
-    private static function hasAdministratorApproval(array $candidate): bool
+    private static function isAdministratorApproved($accuracy, $approvedAt): bool
     {
-        return trim((string)($candidate['adminReuseApprovedAt'] ?? '')) !== '';
+        return strtolower(trim((string)$accuracy)) === 'accurate'
+            && trim((string)$approvedAt) !== '';
     }
 
     private static function weakSignalCount(array $candidate): int

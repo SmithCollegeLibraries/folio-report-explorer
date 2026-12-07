@@ -51,10 +51,44 @@ try {
     QueryMemoryService::findDirectReuse($baseRequest, [array_merge($baseCandidate, ['reuseSuppressed' => true])]);
     QueryMemoryService::findDirectReuse($baseRequest, [array_merge($baseCandidate, ['directReuseSchemaFingerprint' => 'strict-stale'])]);
     QueryMemoryService::findDirectReuse($baseRequest, [array_merge($baseCandidate, ['sql' => 'DELETE FROM circulation.audit_loan__t'])]);
+    QueryMemoryService::findDirectReuse($baseRequest, [array_merge($baseCandidate, [
+        'id' => 'warned-direct',
+        'literalValueWarning' => true,
+        'literalValue' => 'RAW_LITERAL_MUST_NEVER_APPEAR',
+    ])]);
+    QueryMemoryService::findDirectReuse($baseRequest, [array_merge($baseCandidate, [
+        'id' => 'warned-suppressed',
+        'literalValueWarning' => true,
+        'reuseSuppressed' => true,
+    ])]);
+    QueryMemoryService::findDirectReuse($baseRequest, [array_merge($baseCandidate, [
+        'id' => 'warned-approved-unsafe',
+        'literalValueWarning' => true,
+        'adminReuseApprovedAt' => '2026-08-26 12:00:00',
+        'sql' => 'DELETE FROM circulation.audit_loan__t',
+    ])]);
+    $wrongScopeMatch = QueryMemoryService::findDirectReuse($baseRequest, [array_merge($baseCandidate, [
+        'id' => 'warned-approved-wrong-scope',
+        'literalValueWarning' => true,
+        'adminReuseApprovedAt' => '2026-08-26 12:00:00',
+        'scopeFingerprint' => 'scope-other',
+    ])]);
     QueryMemoryService::selectAiExamples($baseRequest, [
         $baseCandidate,
         array_merge($baseCandidate, ['id' => 'example-stale', 'schemaVersionFingerprint' => 'global-stale']),
         array_merge($baseCandidate, ['id' => 'example-suppressed', 'reuseSuppressed' => true]),
+        array_merge($baseCandidate, [
+            'id' => 'warned-example-unrated',
+            'resultAccuracy' => null,
+            'literalValueWarning' => true,
+            'literalValue' => 'RAW_LITERAL_MUST_NEVER_APPEAR',
+        ]),
+        array_merge($baseCandidate, [
+            'id' => 'warned-example-unsure',
+            'resultAccuracy' => 'unsure',
+            'literalValueWarning' => true,
+            'literalValue' => 'RAW_LITERAL_MUST_NEVER_APPEAR',
+        ]),
     ]);
     QueryMemoryService::recordCandidateRejected($baseCandidate, 'preflight_failed', 'preflight');
     QueryMemoryService::recordFeedback([
@@ -106,5 +140,52 @@ $reuseSelected = $events[array_search('reuse_selected', $eventNames, true)];
 telemetryAssert(($reuseSelected['directReuseSchemaFingerprint'] ?? null) === 'strict-current', 'Direct-reuse telemetry must identify the strict context fingerprint.');
 $exampleSelected = $events[array_search('example_selected', $eventNames, true)];
 telemetryAssert(($exampleSelected['schemaVersionFingerprint'] ?? null) === 'global-current', 'Example telemetry must identify the global schema-version fingerprint.');
+
+telemetryAssert($wrongScopeMatch === null, 'An approved warned candidate with a scope mismatch must still be rejected.');
+foreach ([
+    ['warned-direct', 'direct'],
+    ['warned-example-unrated', 'example'],
+    ['warned-example-unsure', 'example'],
+] as $expectedRejection) {
+    [$candidateId, $stage] = $expectedRejection;
+    $candidateRejections = array_values(array_filter($events, static function (array $event) use ($candidateId, $stage): bool {
+        return ($event['event'] ?? null) === 'reuse_candidate_rejected'
+            && ($event['candidateId'] ?? null) === $candidateId
+            && ($event['stage'] ?? null) === $stage;
+    }));
+    telemetryAssert(
+        count($candidateRejections) === 1,
+        "Candidate {$candidateId} at {$stage} must emit exactly one candidate-rejected event."
+    );
+    telemetryAssert(
+        ($candidateRejections[0]['reason'] ?? null) === 'literal_value_warning',
+        "Candidate {$candidateId} at {$stage} must retain the literal warning reason."
+    );
+}
+$suppressionEvents = array_values(array_filter($events, static function (array $event): bool {
+    return ($event['event'] ?? null) === 'reuse_suppressed'
+        && ($event['candidateId'] ?? null) === 'warned-suppressed';
+}));
+telemetryAssert(
+    count($suppressionEvents) === 1 && ($suppressionEvents[0]['reason'] ?? null) === 'explicit_suppression',
+    'Suppression must retain its existing telemetry when the candidate also has a literal warning.'
+);
+$unsafeWarningEvents = array_values(array_filter($events, static function (array $event): bool {
+    return ($event['event'] ?? null) === 'reuse_candidate_rejected'
+        && ($event['candidateId'] ?? null) === 'warned-approved-unsafe';
+}));
+telemetryAssert(
+    count($unsafeWarningEvents) === 1 && ($unsafeWarningEvents[0]['reason'] ?? null) === 'candidate_policy_failed',
+    'SQL policy rejection must keep precedence over the warning even when the candidate is approved.'
+);
+telemetryAssert(
+    count(array_filter($events, static function (array $event): bool {
+        return ($event['event'] ?? null) === 'reuse_candidate_rejected'
+            && ($event['reason'] ?? null) === 'literal_value_warning'
+            && in_array($event['candidateId'] ?? null, ['warned-approved-unsafe', 'warned-approved-wrong-scope'], true);
+    })) === 0,
+    'Approval must not bypass SQL policy or scope compatibility and those failures must keep their existing reason.'
+);
+telemetryAssert(strpos((string)$encoded, 'RAW_LITERAL_MUST_NEVER_APPEAR') === false, 'Warning telemetry must not contain the literal value.');
 
 fwrite(STDOUT, "QueryMemoryTelemetryTest passed\n");
