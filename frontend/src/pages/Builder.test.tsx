@@ -44,7 +44,11 @@ vi.mock('../hooks/useJobPolling', () => ({
 }));
 
 vi.mock('../components/TableBrowser', () => ({
-  default: ({ onAddTable, selectedTables }: { onAddTable: (table: string) => void; selectedTables: string[] }) => {
+  default: ({ onAddTable, selectedTables, tableLinkStatuses }: {
+    onAddTable: (table: string) => void;
+    selectedTables: string[];
+    tableLinkStatuses?: Record<string, string>;
+  }) => {
     useLayoutEffect(() => {
       if (uiTestControls.clickBuildOnThreeTableLayout && selectedTables.length === 3) {
         screen.getByRole('button', { name: 'Build SQL' }).click();
@@ -52,6 +56,9 @@ vi.mock('../components/TableBrowser', () => ({
     }, [selectedTables]);
     return (
       <>
+        <div data-testid="builder-link-status">
+          {selectedTables.map((table) => `${table}:${tableLinkStatuses?.[table]}`).join(',')}
+        </div>
         <button onClick={() => onAddTable('inventory.item__t')}>Add item</button>
         <button onClick={() => onAddTable('inventory.location__t')}>Add location</button>
         <button onClick={() => onAddTable('inventory.holdings_record__t')}>Toggle holdings</button>
@@ -317,21 +324,22 @@ describe('Builder', () => {
   });
 
   it('does not retain a table-detail response after its table is removed', async () => {
-    let resolveFirst!: (detail: {
+    type DetailResponse = {
       name: string;
       table: { columns: Array<{ name: string }> };
       relationships: { parents: never[]; children: never[] };
-    }) => void;
-    const firstRequest = new Promise<Parameters<typeof resolveFirst>[0]>((resolve) => {
+    };
+    let resolveFirst!: (detail: DetailResponse) => void;
+    let resolveSecond!: (detail: DetailResponse) => void;
+    const firstRequest = new Promise<DetailResponse>((resolve) => {
       resolveFirst = resolve;
+    });
+    const secondRequest = new Promise<DetailResponse>((resolve) => {
+      resolveSecond = resolve;
     });
     apiMocks.fetchTableDetail
       .mockImplementationOnce(() => firstRequest)
-      .mockResolvedValue({
-        name: 'inventory.item__t',
-        table: { columns: [{ name: 'id' }] },
-        relationships: { parents: [], children: [] },
-      });
+      .mockImplementationOnce(() => secondRequest);
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
     });
@@ -342,7 +350,11 @@ describe('Builder', () => {
     );
 
     fireEvent.click(await screen.findByRole('button', { name: 'Add item' }));
+    expect(screen.getByTestId('builder-link-status')).toHaveTextContent(
+      'inventory.item__t:loading',
+    );
     fireEvent.click(screen.getByRole('button', { name: 'Add item' }));
+    expect(screen.getByTestId('builder-link-status')).toBeEmptyDOMElement();
     await act(async () => resolveFirst({
       name: 'inventory.item__t',
       table: { columns: [{ name: 'stale' }] },
@@ -352,6 +364,18 @@ describe('Builder', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Add item' }));
     await waitFor(() => expect(apiMocks.fetchTableDetail).toHaveBeenCalledTimes(2));
+    expect(screen.getByTestId('builder-link-status')).toHaveTextContent(
+      'inventory.item__t:loading',
+    );
+
+    await act(async () => resolveSecond({
+      name: 'inventory.item__t',
+      table: { columns: [{ name: 'id' }] },
+      relationships: { parents: [], children: [] },
+    }));
+    expect(screen.getByTestId('builder-link-status')).toHaveTextContent(
+      'inventory.item__t:loaded',
+    );
     expect(await screen.findByTestId('builder-column-count')).toHaveTextContent('1');
   });
 
