@@ -47,13 +47,17 @@ function inventoryReportTemplatesSchemaSql(): string
     return rtrim($matches[0], ';');
 }
 
-function inventoryReportTemporaryMigrationDirectory(string $migrationPath): string
+function inventoryReportTemporaryMigrationDirectory(array $migrationPaths): string
 {
     $directory = sys_get_temp_dir() . '/rpt045-migrations-' . bin2hex(random_bytes(5));
     if (!mkdir($directory, 0775, true)) {
         throw new RuntimeException('Could not create a temporary RPT-045 migration directory.');
     }
-    copy($migrationPath, $directory . '/077_collection_size_report.sql');
+    foreach ($migrationPaths as $migrationPath) {
+        if (!copy($migrationPath, $directory . '/' . basename($migrationPath))) {
+            throw new RuntimeException('Could not copy a migration into the temporary RPT-045 directory.');
+        }
+    }
     return $directory;
 }
 
@@ -174,6 +178,8 @@ inventoryReportAssert(strpos($collegeOptions, "''::text AS value") !== false
 inventoryReportAssert(!array_key_exists('default', $parameters[0]), 'College has no selected default.');
 inventoryReportAssertSame('library', $parameters[1]['default'], 'Library is the default grouping.');
 inventoryReportAssertSame('no', $parameters[5]['default'], 'Suppressed items are excluded by default.');
+$libraryOptions = $parameters[2]['options_sql'];
+inventoryReportAssert(strpos($libraryOptions, 'library.campus_id') !== false && strpos($libraryOptions, 'MIN(') === false, 'Library option campus labels come from each library row.');
 
 $report = new Rpt045ReportTemplate();
 $report->sql_template = $definition['sql_template'];
@@ -222,7 +228,7 @@ inventoryReportAssertSame(false, app\services\InventoryReportMigrationRecognitio
 $missingDb->currentReports['collection-size'] = ['slug' => 'collection-size'];
 inventoryReportAssertSame(true, app\services\InventoryReportMigrationRecognitionService::migrationAppearsApplied($missingDb, '077_collection_size_report.sql'), 'A complete mapped slug is recognized.');
 
-$migrationDirectory = inventoryReportTemporaryMigrationDirectory($migrationPath);
+$migrationDirectory = inventoryReportTemporaryMigrationDirectory([$migrationPath]);
 try {
     $completeDb = new Rpt045MigrationDatabase($currentReport);
     $completeDb->currentReports['collection-size'] = ['slug' => 'collection-size'];
@@ -274,7 +280,9 @@ try {
     inventoryReportAssertSame(['077_collection_size_report.sql'], $ordinaryComplete['baselined'], 'An ordinary-ledger run baselines a complete mapped migration.');
     inventoryReportAssertSame([], $ordinaryCompleteDb->executed, 'An ordinary complete baseline does not execute the migration.');
 } finally {
-    unlink($migrationDirectory . '/077_collection_size_report.sql');
+    foreach (glob($migrationDirectory . '/*.sql') as $path) {
+        unlink($path);
+    }
     rmdir($migrationDirectory);
 }
 
@@ -283,6 +291,46 @@ if (PHP_VERSION_ID < 80100) {
     $legacyRecognition->setAccessible(true);
 }
 inventoryReportAssert($legacyRecognition->invoke(null, new Rpt045MigrationDatabase($currentReport), '076_item_count_campus_table.sql'), 'The pre-existing RPT-044 076 recognition remains active.');
+
+$oldCampusOptions = 'SELECT DISTINCT name AS value, name AS label FROM inventory."loc-campus__t" ORDER BY name';
+$staleCampusReport = [
+    'slug' => 'item-count-by-material-and-campus', 'sql_template' => rpt044ExpectedSql(true),
+    'parameters' => json_encode(rpt044ExpectedParameters($oldCampusOptions)),
+];
+$stale076Db = new Rpt045MigrationDatabase($staleCampusReport);
+$stale076Db->currentReports['collection-size'] = ['slug' => 'collection-size'];
+inventoryReportAssertSame(false, $legacyRecognition->invoke(null, $stale076Db, '076_item_count_campus_table.sql'), 'A stale item-count report does not recognize migration 076 as applied.');
+
+$migration076Path = __DIR__ . '/../../mysql/migrations/076_item_count_campus_table.sql';
+$combinedMigrationDirectory = inventoryReportTemporaryMigrationDirectory([$migration076Path, $migrationPath]);
+try {
+    $combinedDb = new Rpt045MigrationDatabase($staleCampusReport);
+    $combinedDb->currentReports['collection-size'] = ['slug' => 'collection-size'];
+    $combinedRun = app\services\MigrationService::run($combinedDb, $combinedMigrationDirectory, false);
+    inventoryReportAssertSame(['076_item_count_campus_table.sql'], $combinedRun['applied'], 'An empty-ledger run applies stale 076.');
+    inventoryReportAssertSame(['077_collection_size_report.sql'], $combinedRun['baselined'], 'The same empty-ledger run baselines current 077.');
+    inventoryReportAssertSame(
+        app\services\MigrationService::splitSqlStatements(file_get_contents($migration076Path)),
+        $combinedDb->executed,
+        'The stale 076 path executes its real migration statements.'
+    );
+    inventoryReportAssertSame(['076_item_count_campus_table.sql', '077_collection_size_report.sql'], array_column($combinedDb->ledger, 'filename'), 'The combined run records 076 and 077 once each.');
+
+    $combinedDryDb = new Rpt045MigrationDatabase($staleCampusReport);
+    $combinedDryDb->currentReports['collection-size'] = ['slug' => 'collection-size'];
+    $combinedDryRun = app\services\MigrationService::run($combinedDryDb, $combinedMigrationDirectory, true);
+    inventoryReportAssertSame(['076_item_count_campus_table.sql'], $combinedDryRun['applied'], 'The empty-ledger dry run reports stale 076 as to-apply.');
+    inventoryReportAssertSame(['077_collection_size_report.sql'], $combinedDryRun['baselined'], 'The empty-ledger dry run recognizes current 077.');
+    inventoryReportAssertSame([], $combinedDryDb->executed, 'The combined dry run executes no migration SQL.');
+    inventoryReportAssertSame([], $combinedDryDb->ledger, 'The combined dry run records no migration rows.');
+    inventoryReportAssertSame([], $combinedDryDb->writes, 'The combined dry run makes no mock database writes.');
+    inventoryReportAssertSame($staleCampusReport, $combinedDryDb->report, 'The combined dry run leaves the stale 076 report unchanged.');
+} finally {
+    foreach (glob($combinedMigrationDirectory . '/*.sql') as $path) {
+        unlink($path);
+    }
+    rmdir($combinedMigrationDirectory);
+}
 
 echo "PASS: RPT-045 report definition, SQL policy, export cap and migration recognition\n";
 
@@ -378,6 +426,17 @@ foreach ($configuredEngines as $label => $config) {
         $appDb->createCommand('DELETE FROM report_templates WHERE slug = :slug', [':slug' => 'collection-size'])->execute();
         app\services\MigrationService::executeMigrationFile($appDb, $file);
         $insertedFirst = $appDb->createCommand('SELECT * FROM report_templates WHERE slug = :slug', [':slug' => 'collection-size'])->queryOne();
+        inventoryReportEngineAssert(is_array($insertedFirst), $label . ' inserted the canonical report row.');
+        foreach (['name', 'description', 'help_text', 'sql_template'] as $field) {
+            inventoryReportEngineAssert($insertedFirst[$field] === $definition[$field], $label . ' stores the canonical ' . $field . ' value from migration 077.');
+        }
+        $storedParameters = is_string($insertedFirst['parameters'])
+            ? json_decode($insertedFirst['parameters'], true)
+            : $insertedFirst['parameters'];
+        inventoryReportEngineAssert(
+            $storedParameters === json_decode($definition['parameters'], true),
+            $label . ' stores the canonical decoded parameters from migration 077.'
+        );
         app\services\MigrationService::executeMigrationFile($appDb, $file);
         $insertedSecond = $appDb->createCommand('SELECT * FROM report_templates WHERE slug = :slug', [':slug' => 'collection-size'])->queryOne();
         inventoryReportEngineAssert(is_array($insertedFirst) && $insertedFirst === $insertedSecond, $label . ' inserts the canonical report once and leaves its second-run row unchanged.');

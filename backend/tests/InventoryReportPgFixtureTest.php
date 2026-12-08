@@ -63,13 +63,17 @@ function inventoryPgFixtureRows(PDO $pdo, string $sql, array $params = []): arra
     return $statement->fetchAll(PDO::FETCH_NUM);
 }
 
-function inventoryPgFixtureMeasures(array $row): array
+function inventoryPgFixtureOutputRows(array $rows): array
 {
-    $measures = [];
-    foreach (['Titles', 'Holdings', 'Items', 'Items per title'] as $column) {
-        $measures[] = $row[$column] === null ? null : (string)$row[$column];
+    $output = [];
+    foreach ($rows as $row) {
+        $output[] = [
+            $row['College'], $row['Group'], $row['Material type'],
+            (string)$row['Titles'], (string)$row['Holdings'], (string)$row['Items'],
+            $row['Items per title'] === null ? null : (string)$row['Items per title'],
+        ];
     }
-    return $measures;
+    return $output;
 }
 
 function inventoryPgFixtureReportResult(PDO $pdo, app\models\ReportTemplate $report, array $inputs, ?string $sqlOverride = null): array
@@ -85,11 +89,40 @@ function inventoryPgFixtureReportResult(PDO $pdo, app\models\ReportTemplate $rep
     return ['columns' => $columns, 'rows' => $statement->fetchAll(PDO::FETCH_ASSOC), 'sql' => $bound['sql'], 'params' => $bound['params']];
 }
 
+function inventoryPgFixtureAssertReportRows(
+    PDO $pdo,
+    app\models\ReportTemplate $report,
+    array $inputs,
+    array $expectedRows,
+    array $expectedHeaders,
+    int $genericMaxRows,
+    ?string $sqlOverride = null
+): array {
+    $table = inventoryPgFixtureReportResult($pdo, $report, $inputs, $sqlOverride);
+    inventoryPgFixtureSame($expectedHeaders, $table['columns'], 'The table result has the seven fixed headers.');
+    inventoryPgFixtureSame($expectedRows, inventoryPgFixtureOutputRows($table['rows']), 'The table returns the complete expected ordered rows.');
+
+    $exportSql = inventoryPgFixtureExportSql($table['sql'], $genericMaxRows);
+    app\services\LdpSqlPolicyService::validate($exportSql);
+    $limit = preg_match('/\nLIMIT (\d+)$/', $table['sql'], $limitMatch) === 1
+        ? min((int)$limitMatch[1], $genericMaxRows)
+        : $genericMaxRows;
+    inventoryPgFixtureAssert(preg_match('/\nLIMIT ' . $limit . '$/', $exportSql) === 1, 'The worker export applies the expected row cap.');
+    $statement = $pdo->prepare($exportSql);
+    $statement->execute($table['params']);
+    $columns = [];
+    for ($index = 0; $index < $statement->columnCount(); $index++) {
+        $columns[] = $statement->getColumnMeta($index)['name'];
+    }
+    inventoryPgFixtureSame($expectedHeaders, $columns, 'The worker export has the seven fixed headers.');
+    inventoryPgFixtureSame($expectedRows, inventoryPgFixtureOutputRows($statement->fetchAll(PDO::FETCH_ASSOC)), 'The worker export returns the complete expected ordered rows.');
+    return $table;
+}
+
 class InventoryPgReportTemplate extends app\models\ReportTemplate
 {
     public $sql_template;
     public $parameters;
-    public $default_limit;
 }
 
 class InventoryPgQueryJob extends app\models\QueryJob
@@ -103,7 +136,7 @@ class InventoryPgQueryJob extends app\models\QueryJob
     }
 }
 
-function inventoryPgFixtureExportSql(string $sql): string
+function inventoryPgFixtureExportSql(string $sql, int $genericMaxRows): string
 {
     $worker = (new ReflectionClass(app\commands\ExportWorkerController::class))->newInstanceWithoutConstructor();
     $job = new InventoryPgQueryJob();
@@ -113,7 +146,7 @@ function inventoryPgFixtureExportSql(string $sql): string
     if (PHP_VERSION_ID < 80100) {
         $method->setAccessible(true);
     }
-    return $method->invoke($worker, $job, 6);
+    return $method->invoke($worker, $job, $genericMaxRows);
 }
 
 try {
@@ -149,9 +182,13 @@ $collegeFive = '10000000-0000-4000-8000-000000000002';
 $collegeEmpty = '10000000-0000-4000-8000-000000000003';
 $libraryNeilson = '20000000-0000-4000-8000-000000000001';
 $libraryEmpty = '20000000-0000-4000-8000-000000000004';
+$librarySharedSmith = '20000000-0000-4000-8000-000000000005';
+$librarySharedFive = '20000000-0000-4000-8000-000000000006';
 $materialBook = '40000000-0000-4000-8000-000000000001';
 $materialEbook = '40000000-0000-4000-8000-000000000002';
 $materialDuplicateBook = '40000000-0000-4000-8000-000000000003';
+$materialMissingA = '40000000-0000-4000-8000-000000000004';
+$materialMissingB = '40000000-0000-4000-8000-000000000005';
 inventoryPgFixtureSame([
     ['', 'Choose a college'], ['__all__', 'All colleges'],
     [$collegeEmpty, 'Empty College'], [$collegeFive, 'Five Colleges'], [$collegeSmith, 'Smith College'],
@@ -161,9 +198,13 @@ inventoryPgFixtureSame([
     ['materialType', 'Material type'], ['library-material-type', 'Library and material type'],
 ], $options['groupBy'], 'Group-by options return the five fixed choices in order.');
 inventoryPgFixtureSame([
-    [$libraryEmpty, 'Empty Library'], [$libraryFive = '20000000-0000-4000-8000-000000000003', 'FC · Five Colleges eresources'],
-    ['20000000-0000-4000-8000-000000000002', 'SC · Brown Fine Arts Library'], [$libraryNeilson, 'SC · Neilson Library'],
-], $options['library'], 'Library options use text ids and joined campus codes.');
+    ['20000000-0000-4000-8000-000000000003', 'FC · Five Colleges eresources'],
+    [$librarySharedFive, 'FC · Shared Library'],
+    ['20000000-0000-4000-8000-000000000002', 'SC · Brown Fine Arts Library'],
+    [$libraryNeilson, 'SC · Neilson Library'],
+    [$librarySharedSmith, 'SC · Shared Library'],
+    [$libraryEmpty, 'ZZ · Empty Library'],
+], $options['library'], 'Library options use each library own campus, including same-named libraries without locations.');
 inventoryPgFixtureSame([
     [$materialBook, 'Book'], [$materialDuplicateBook, 'Book'], [$materialEbook, 'E-Book'],
 ], $options['materialType'], 'Material-type options project ids as text and retain same-name records.');
@@ -189,12 +230,10 @@ foreach ($options as $name => $rows) {
 $report = new InventoryPgReportTemplate();
 $report->sql_template = $definition['sql_template'];
 $report->parameters = $definition['parameters'];
-$report->default_limit = 3;
-$smallLimitSql = preg_replace('/LIMIT 10000$/', 'LIMIT 6', $definition['sql_template']);
-inventoryPgFixtureAssert(strpos($smallLimitSql, 'LIMIT 6') !== false, 'The fixture uses a small outer row cap.');
+$genericMaxRows = 500000;
 $expectedHeaders = ['College', 'Group', 'Material type', 'Titles', 'Holdings', 'Items', 'Items per title'];
 $commonInputs = [
-    'college' => $collegeSmith, 'groupBy' => 'library', 'library' => '', 'materialType' => '',
+    'college' => '__all__', 'groupBy' => 'library', 'library' => '', 'materialType' => '',
     'itemStatus' => '', 'includeSuppressed' => 'no',
 ];
 $modes = [
@@ -204,114 +243,144 @@ $modes = [
     'material type' => array_merge($commonInputs, ['groupBy' => 'materialType']),
     'library and material type' => array_merge($commonInputs, ['groupBy' => 'library-material-type']),
 ];
-$modeResults = [];
+$expectedModes = [
+    'college' => [
+        ['(none)', '(none)', '', '1', '1', '1', '1.00'],
+        ['(none)', '(none)', '', '1', '1', '1', '1.00'],
+        ['(none)', '(none)', '', '2', '2', '2', '1.00'],
+        ['Five Colleges', 'Five Colleges', '', '1', '1', '1', '1.00'],
+        ['Smith College', 'Smith College', '', '6', '8', '13', '2.17'],
+    ],
+    'library' => [
+        ['(none)', '(none)', '', '2', '2', '2', '1.00'],
+        ['(none)', 'Brown Fine Arts Library', '', '1', '1', '1', '1.00'],
+        ['(none)', 'Brown Fine Arts Library', '', '1', '1', '1', '1.00'],
+        ['Five Colleges', 'Five Colleges eresources', '', '1', '1', '1', '1.00'],
+        ['Smith College', '(none)', '', '1', '1', '1', '1.00'],
+        ['Smith College', '(none)', '', '1', '1', '1', '1.00'],
+        ['Smith College', '(none)', '', '0', '1', '3', null],
+        ['Smith College', 'Brown Fine Arts Library', '', '1', '1', '3', '3.00'],
+        ['Smith College', 'Neilson Library', '', '3', '4', '5', '1.67'],
+    ],
+    'location' => [
+        ['(none)', '(none)', '', '1', '1', '1', '1.00'],
+        ['(none)', '(none)', '', '1', '1', '1', '1.00'],
+        ['(none)', 'Missing campus A location', '', '1', '1', '1', '1.00'],
+        ['(none)', 'Missing campus B location', '', '1', '1', '1', '1.00'],
+        ['Five Colleges', 'Dict. of Literary Biography', '', '1', '1', '1', '1.00'],
+        ['Smith College', 'Brown Fine Arts', '', '1', '1', '3', '3.00'],
+        ['Smith College', 'Missing library A location', '', '1', '1', '1', '1.00'],
+        ['Smith College', 'Missing library B location', '', '1', '1', '1', '1.00'],
+        ['Smith College', 'Neilson', '', '3', '4', '5', '1.67'],
+        ['Smith College', 'No-title location', '', '0', '1', '3', null],
+    ],
+    'material type' => [
+        ['All colleges', '(none)', '', '1', '1', '1', '1.00'],
+        ['All colleges', '(none)', '', '1', '1', '1', '1.00'],
+        ['All colleges', '(none)', '', '1', '2', '4', '4.00'],
+        ['All colleges', 'Book', '', '8', '9', '10', '1.25'],
+        ['All colleges', 'Book', '', '1', '1', '1', '1.00'],
+        ['All colleges', 'E-Book', '', '1', '1', '1', '1.00'],
+    ],
+    'library and material type' => [
+        ['(none)', '(none)', 'Book', '2', '2', '2', '1.00'],
+        ['(none)', 'Brown Fine Arts Library', 'Book', '1', '1', '1', '1.00'],
+        ['(none)', 'Brown Fine Arts Library', 'Book', '1', '1', '1', '1.00'],
+        ['Five Colleges', 'Five Colleges eresources', 'Book', '1', '1', '1', '1.00'],
+        ['Smith College', '(none)', 'Book', '1', '1', '1', '1.00'],
+        ['Smith College', '(none)', 'Book', '1', '1', '1', '1.00'],
+        ['Smith College', '(none)', '(none)', '0', '1', '3', null],
+        ['Smith College', 'Brown Fine Arts Library', 'Book', '1', '1', '1', '1.00'],
+        ['Smith College', 'Brown Fine Arts Library', '(none)', '1', '1', '1', '1.00'],
+        ['Smith College', 'Brown Fine Arts Library', '(none)', '1', '1', '1', '1.00'],
+        ['Smith College', 'Neilson Library', 'Book', '2', '2', '3', '1.50'],
+        ['Smith College', 'Neilson Library', 'E-Book', '1', '1', '1', '1.00'],
+        ['Smith College', 'Neilson Library', '(none)', '1', '1', '1', '1.00'],
+    ],
+];
 foreach ($modes as $label => $inputs) {
-    $tableResult = inventoryPgFixtureReportResult($pdo, $report, $inputs, $smallLimitSql);
-    inventoryPgFixtureSame($expectedHeaders, $tableResult['columns'], $label . ' table SQL returns the seven fixed headers.');
-    $exportSql = inventoryPgFixtureExportSql($tableResult['sql']);
-    app\services\LdpSqlPolicyService::validate($exportSql);
-    inventoryPgFixtureAssert(preg_match('/\nLIMIT 6$/', $exportSql) === 1, $label . ' worker export retains the test row cap.');
-    $exportStatement = $pdo->prepare($exportSql);
-    $exportStatement->execute($tableResult['params']);
-    $exportColumns = [];
-    for ($index = 0; $index < $exportStatement->columnCount(); $index++) {
-        $exportColumns[] = $exportStatement->getColumnMeta($index)['name'];
-    }
-    inventoryPgFixtureSame($tableResult['columns'], $exportColumns, $label . ' export SQL returns the same column order.');
-    inventoryPgFixtureSame($tableResult['rows'], $exportStatement->fetchAll(PDO::FETCH_ASSOC), $label . ' table and worker export return the same ordered rows.');
-    $modeResults[$label] = $tableResult['rows'];
+    inventoryPgFixtureAssertReportRows(
+        $pdo, $report, $inputs, $expectedModes[$label], $expectedHeaders, $genericMaxRows
+    );
 }
 
-$neilsonRows = array_values(array_filter($modeResults['library'], function ($row) { return $row['Group'] === 'Neilson Library'; }));
-inventoryPgFixtureSame(1, count($neilsonRows), 'The Smith library grouping returns one Neilson row.');
-inventoryPgFixtureSame(['3', '4', '5', '1.67'], inventoryPgFixtureMeasures($neilsonRows[0]), 'Five counted items on four holdings and three instances produce the expected ratio.');
-$noTitleRows = inventoryPgFixtureReportResult($pdo, $report, array_merge($commonInputs, ['groupBy' => 'location']), $smallLimitSql);
-$locationRows = array_values(array_filter($noTitleRows['rows'], function ($row) { return $row['Group'] === 'No-title location'; }));
-inventoryPgFixtureSame(1, count($locationRows), 'The no-title item appears in its location group.');
-inventoryPgFixtureSame(['0', '1', '1', null], inventoryPgFixtureMeasures($locationRows[0]), 'An item group with no title has zero titles and a NULL ratio.');
+$neilsonFilteredInputs = array_merge($commonInputs, [
+    'college' => $collegeSmith, 'groupBy' => 'library', 'library' => $libraryNeilson,
+]);
+inventoryPgFixtureAssertReportRows($pdo, $report, $neilsonFilteredInputs, [
+    ['Smith College', 'Neilson Library', '', '3', '4', '5', '1.67'],
+], $expectedHeaders, $genericMaxRows);
 
-$emptyCampus = inventoryPgFixtureReportResult($pdo, $report, array_merge($commonInputs, [
-    'college' => $collegeEmpty, 'groupBy' => 'college',
-]), $smallLimitSql);
-inventoryPgFixtureSame([], $emptyCampus['rows'], 'A college with no items returns no rows.');
-inventoryPgFixtureSame($expectedHeaders, $emptyCampus['columns'], 'An empty table result still exposes report headers.');
-$emptyCampusExport = inventoryPgFixtureExportSql($emptyCampus['sql']);
-$emptyCampusExportStatement = $pdo->prepare($emptyCampusExport);
-$emptyCampusExportStatement->execute($emptyCampus['params']);
-$emptyCampusExportColumns = [];
-for ($index = 0; $index < $emptyCampusExportStatement->columnCount(); $index++) {
-    $emptyCampusExportColumns[] = $emptyCampusExportStatement->getColumnMeta($index)['name'];
-}
-inventoryPgFixtureSame($expectedHeaders, $emptyCampusExportColumns, 'An empty CSV export still has the seven report headers.');
-inventoryPgFixtureSame([], $emptyCampusExportStatement->fetchAll(PDO::FETCH_ASSOC), 'An empty college export returns no data rows.');
-$emptyLibrary = inventoryPgFixtureReportResult($pdo, $report, array_merge($commonInputs, [
-    'college' => '__all__', 'groupBy' => 'library', 'library' => $libraryEmpty,
-]), $smallLimitSql);
-inventoryPgFixtureSame([], $emptyLibrary['rows'], 'A library with no items returns no rows.');
+$availableInputs = array_merge($commonInputs, [
+    'college' => $collegeSmith, 'groupBy' => 'library', 'itemStatus' => 'Available',
+]);
+inventoryPgFixtureAssertReportRows($pdo, $report, $availableInputs, [
+    ['Smith College', '(none)', '', '1', '1', '1', '1.00'],
+    ['Smith College', '(none)', '', '1', '1', '1', '1.00'],
+    ['Smith College', 'Brown Fine Arts Library', '', '1', '1', '1', '1.00'],
+    ['Smith College', 'Neilson Library', '', '2', '2', '2', '1.00'],
+], $expectedHeaders, $genericMaxRows);
 
-$allLocations = inventoryPgFixtureReportResult($pdo, $report, array_merge($commonInputs, [
-    'college' => '__all__', 'groupBy' => 'location',
-]), $smallLimitSql);
-$unprefixedLocation = array_values(array_filter($allLocations['rows'], function ($row) {
-    return $row['Group'] === 'Dict. of Literary Biography';
-}));
-inventoryPgFixtureSame(1, count($unprefixedLocation), 'The unprefixed location appears in the Location grouping.');
-inventoryPgFixtureSame('Five Colleges', $unprefixedLocation[0]['College'], 'An unprefixed location is counted under its joined campus.');
+$includeSuppressedInputs = array_merge($commonInputs, [
+    'college' => $collegeSmith, 'groupBy' => 'library', 'includeSuppressed' => 'yes',
+]);
+inventoryPgFixtureAssertReportRows($pdo, $report, $includeSuppressedInputs, [
+    ['Smith College', '(none)', '', '1', '1', '1', '1.00'],
+    ['Smith College', '(none)', '', '1', '1', '1', '1.00'],
+    ['Smith College', '(none)', '', '0', '1', '3', null],
+    ['Smith College', 'Brown Fine Arts Library', '', '1', '1', '3', '3.00'],
+    ['Smith College', 'Neilson Library', '', '3', '4', '6', '2.00'],
+], $expectedHeaders, $genericMaxRows);
 
-$allLibraries = inventoryPgFixtureReportResult($pdo, $report, array_merge($commonInputs, [
-    'college' => '__all__', 'groupBy' => 'library',
-]), $smallLimitSql);
-$fiveCollegeLibrary = array_values(array_filter($allLibraries['rows'], function ($row) {
-    return $row['College'] === 'Five Colleges' && $row['Group'] === 'Five Colleges eresources';
-}));
-$smithLibrary = array_values(array_filter($allLibraries['rows'], function ($row) {
-    return $row['College'] === 'Smith College' && $row['Group'] === 'Neilson Library';
-}));
-inventoryPgFixtureSame(['1', '1', '1', '1.00'], inventoryPgFixtureMeasures($fiveCollegeLibrary[0]), 'A shared title counts once in the other campus library.');
-inventoryPgFixtureSame(['3', '4', '5', '1.67'], inventoryPgFixtureMeasures($smithLibrary[0]), 'The shared title counts once in Smith while its other titles and holdings stay in that library row.');
+$smithBookInputs = array_merge($commonInputs, [
+    'college' => $collegeSmith, 'groupBy' => 'materialType', 'materialType' => $materialBook,
+]);
+inventoryPgFixtureAssertReportRows($pdo, $report, $smithBookInputs, [
+    ['Smith College', 'Book', '', '4', '4', '5', '1.25'],
+], $expectedHeaders, $genericMaxRows);
 
-$includeSuppressed = inventoryPgFixtureReportResult($pdo, $report, array_merge($commonInputs, [
-    'includeSuppressed' => 'yes',
-]), $smallLimitSql);
-$includedNeilson = array_values(array_filter($includeSuppressed['rows'], function ($row) { return $row['Group'] === 'Neilson Library'; }));
-inventoryPgFixtureSame(['3', '4', '6', '2.00'], inventoryPgFixtureMeasures($includedNeilson[0]), 'Include suppressed adds the true item; false and NULL remain counted by the default.');
-
-$available = inventoryPgFixtureReportResult($pdo, $report, array_merge($commonInputs, [
-    'itemStatus' => 'Available',
-]), $smallLimitSql);
-$availableNeilson = array_values(array_filter($available['rows'], function ($row) { return $row['Group'] === 'Neilson Library'; }));
-inventoryPgFixtureSame(['2', '2', '2', '1.00'], inventoryPgFixtureMeasures($availableNeilson[0]), 'Exact status filtering excludes NULL statuses and leaves other groups unaffected.');
-
-$libraryType = inventoryPgFixtureReportResult($pdo, $report, array_merge($commonInputs, [
-    'college' => '__all__', 'groupBy' => 'library-material-type',
-]), $smallLimitSql);
-$neilsonTypes = array_values(array_filter($libraryType['rows'], function ($row) {
-    return $row['College'] === 'Smith College' && $row['Group'] === 'Neilson Library';
-}));
-inventoryPgFixtureSame(3, count($neilsonTypes), 'Combined grouping keeps material types separate inside one library.');
-inventoryPgFixtureSame(['Book', 'E-Book', '(none)'], array_column($neilsonTypes, 'Material type'), 'Combined grouping sorts named material types before the NULL material type row.');
-$fiveCollegeLibraryType = array_values(array_filter($libraryType['rows'], function ($row) {
-    return $row['Group'] === 'Five Colleges eresources';
-}));
-inventoryPgFixtureSame(1, count($fiveCollegeLibraryType), 'The unprefixed location library appears in the combined grouping.');
-inventoryPgFixtureSame('Five Colleges', $fiveCollegeLibraryType[0]['College'], 'The unprefixed location library is grouped under its joined campus.');
-
-$allMaterialTypes = inventoryPgFixtureReportResult($pdo, $report, array_merge($commonInputs, [
-    'college' => '__all__', 'groupBy' => 'materialType',
-]), $smallLimitSql);
-$allBookRows = array_values(array_filter($allMaterialTypes['rows'], function ($row) { return $row['Group'] === 'Book'; }));
-inventoryPgFixtureSame(2, count($allBookRows), 'Same display names from different material-type ids remain separate groups.');
-inventoryPgFixtureSame(['2', '3', '4', '2.00'], inventoryPgFixtureMeasures($allBookRows[0]), 'All colleges count the shared instance once for the same material type.');
-inventoryPgFixtureSame('All colleges', $allBookRows[0]['College'], 'All-college material grouping uses the requested College label.');
-
-$smithBook = inventoryPgFixtureReportResult($pdo, $report, array_merge($commonInputs, [
-    'groupBy' => 'materialType', 'materialType' => $materialBook,
-]), $smallLimitSql);
-inventoryPgFixtureSame(1, count(array_filter($smithBook['rows'], function ($row) { return $row['Group'] === 'Book'; })), 'Exact material-type filtering separates records with the same label.');
-inventoryPgFixtureSame(['2', '2', '3', '1.50'], inventoryPgFixtureMeasures($smithBook['rows'][0]), 'The Smith college filter keeps the shared title distinct from other material-type ids.');
-$fiveBook = inventoryPgFixtureReportResult($pdo, $report, array_merge($commonInputs, [
+$fiveBookInputs = array_merge($commonInputs, [
     'college' => $collegeFive, 'groupBy' => 'materialType', 'materialType' => $materialBook,
-]), $smallLimitSql);
-inventoryPgFixtureSame(['1', '1', '1', '1.00'], inventoryPgFixtureMeasures($fiveBook['rows'][0]), 'A college-specific run counts the shared instance separately within that college.');
+]);
+inventoryPgFixtureAssertReportRows($pdo, $report, $fiveBookInputs, [
+    ['Five Colleges', 'Book', '', '1', '1', '1', '1.00'],
+], $expectedHeaders, $genericMaxRows);
 
-fwrite(STDOUT, "PASS: RPT-045 synthetic PostgreSQL options, grouping, measures and export fixture\n");
+$missingTypeInputs = array_merge($commonInputs, [
+    'college' => $collegeSmith, 'groupBy' => 'materialType', 'materialType' => $materialMissingA,
+]);
+inventoryPgFixtureAssertReportRows($pdo, $report, $missingTypeInputs, [
+    ['Smith College', '(none)', '', '1', '1', '1', '1.00'],
+], $expectedHeaders, $genericMaxRows);
+$missingTypeBInputs = array_merge($commonInputs, [
+    'college' => $collegeSmith, 'groupBy' => 'materialType', 'materialType' => $materialMissingB,
+]);
+inventoryPgFixtureAssertReportRows($pdo, $report, $missingTypeBInputs, [
+    ['Smith College', '(none)', '', '1', '1', '1', '1.00'],
+], $expectedHeaders, $genericMaxRows);
+
+$emptyCampusInputs = array_merge($commonInputs, [
+    'college' => $collegeEmpty, 'groupBy' => 'college',
+]);
+inventoryPgFixtureAssertReportRows($pdo, $report, $emptyCampusInputs, [], $expectedHeaders, $genericMaxRows);
+$emptyLibraryInputs = array_merge($commonInputs, [
+    'college' => '__all__', 'groupBy' => 'library', 'library' => $libraryEmpty,
+]);
+inventoryPgFixtureAssertReportRows($pdo, $report, $emptyLibraryInputs, [], $expectedHeaders, $genericMaxRows);
+
+$truncatingSql = preg_replace('/LIMIT 10000$/', 'LIMIT 2', $definition['sql_template']);
+$expectedTruncatedRows = array_slice($expectedModes['library and material type'], 0, 2);
+inventoryPgFixtureSame(2, count($expectedTruncatedRows), 'The literal combined-group expectations contain two cap rows.');
+inventoryPgFixtureAssert(count($expectedModes['library and material type']) > 2, 'The combined grouping fixture has more rows than the truncating cap.');
+$truncatedResult = inventoryPgFixtureAssertReportRows(
+    $pdo,
+    $report,
+    $modes['library and material type'],
+    $expectedTruncatedRows,
+    $expectedHeaders,
+    $genericMaxRows,
+    $truncatingSql
+);
+inventoryPgFixtureAssert(preg_match('/\nLIMIT 2$/', $truncatedResult['sql']) === 1, 'The table query retains the genuinely truncating LIMIT 2.');
+
+fwrite(STDOUT, "PASS: RPT-045 synthetic PostgreSQL exact ordered rows, options, grouping, measures and export cap\n");
