@@ -4,9 +4,9 @@ defined('YII_ENV') or define('YII_ENV', 'test');
 defined('YII_DEBUG') or define('YII_DEBUG', true);
 error_reporting(E_ALL & ~E_DEPRECATED & ~E_USER_DEPRECATED);
 
-// Optional MySQL 8.0.x and MariaDB 10.3.39 checks use INVENTORY_REPORT_TEST_MYSQL_ADMIN_DSN/USER/PASSWORD or
-// INVENTORY_REPORT_TEST_MARIADB_ADMIN_DSN/USER/PASSWORD and INVENTORY_REPORT_TEST_ALLOW_SCHEMA_CREATE=1.
-// If those engine variables are absent, the offline checks run and each engine prints SKIP.
+// Optional RPT-045/046/047 MySQL 8.0.x and MariaDB 10.3.39 checks use
+// INVENTORY_REPORT_TEST_MYSQL_ADMIN_DSN/USER/PASSWORD or INVENTORY_REPORT_TEST_MARIADB_ADMIN_DSN/USER/PASSWORD,
+// plus INVENTORY_REPORT_TEST_ALLOW_SCHEMA_CREATE=1. Without engine variables, the offline checks run and each engine prints SKIP.
 require_once __DIR__ . '/../vendor/autoload.php';
 require_once __DIR__ . '/../vendor/yiisoft/yii2/Yii.php';
 require_once __DIR__ . '/../services/MigrationService.php';
@@ -541,6 +541,272 @@ try {
     rmdir($migration078Directory);
 }
 
+$migration079Path = __DIR__ . '/../../mysql/migrations/079_location_reports.sql';
+$migration079 = file_get_contents($migration079Path);
+inventoryReportAssert(is_string($migration079), 'Read migration 079.');
+$definitions079 = inventoryReportLoadDefinitions($migration079Path);
+$expected079Slugs = ['shelf-list-by-location', 'items-in-temporary-location', 'location-directory'];
+inventoryReportAssertSame($expected079Slugs, array_keys($definitions079), 'The multi-insert loader returns all three RPT-047 definitions in migration order.');
+inventoryReportAssertSame(3, count(app\services\MigrationService::splitSqlStatements($migration079)), 'Migration 079 has one independently guarded insert per report.');
+inventoryReportAssert(strpos($migration079, '\\') === false, 'Migration 079 uses no backslash string escapes.');
+$migration079Risks = new ReflectionMethod(app\services\MigrationService::class, 'nonIdempotentRiskReasons');
+if (PHP_VERSION_ID < 80100) {
+    $migration079Risks->setAccessible(true);
+}
+inventoryReportAssertSame([], $migration079Risks->invoke(null, $migration079), 'Migration 079 has no reported non-idempotent risks.');
+
+$shelfDefinition = $definitions079['shelf-list-by-location'];
+$temporaryDefinition = $definitions079['items-in-temporary-location'];
+$directoryDefinition = $definitions079['location-directory'];
+$shelfSql = $shelfDefinition['sql_template'];
+$temporarySql = $temporaryDefinition['sql_template'];
+$directorySql = $directoryDefinition['sql_template'];
+inventoryReportAssert(
+    preg_match('/picked AS \(([\s\S]*?)\)\s*SELECT/', $shelfSql, $shelfPicked) === 1
+        && strpos($shelfPicked[1], 'FROM inventory.item__t AS item') !== false
+        && strpos($shelfPicked[1], 'FROM inventory.location__t AS location') !== false
+        && strpos($shelfPicked[1], 'ORDER BY item.effective_shelving_order NULLS LAST,') !== false
+        && strpos($shelfPicked[1], 'item.effective_call_number_components__call_number NULLS LAST') !== false
+        && strpos($shelfPicked[1], 'item.id') !== false
+        && preg_match('/\n  LIMIT 10000\s*$/', $shelfPicked[1]) === 1
+        && strpos($shelfPicked[1], 'holdings_record__t') === false
+        && strpos($shelfPicked[1], 'instance__t') === false
+        && strpos($shelfPicked[1], 'material_type__t') === false,
+    'The shelf list selects and orders its item-only top-N before joining title or material lookups.'
+);
+inventoryReportAssert(
+    preg_match('/counts AS \(([\s\S]*?)\)\s*SELECT/', $directorySql, $directoryCounts) === 1
+        && strpos($directoryCounts[1], 'FROM inventory.item__t AS item') !== false
+        && strpos($directoryCounts[1], 'GROUP BY item.effective_location_id') !== false
+        && strpos($directoryCounts[1], 'JOIN') === false,
+    'The Directory item count groups the item table before lookup joins and has no join in its item scan.'
+);
+inventoryReportAssert(strpos($directorySql, 'LEFT JOIN counts ON counts.location_id = location.id') !== false, 'The Directory keeps zero-item locations through a left join to pre-aggregated counts.');
+inventoryReportAssert(strpos($temporarySql, 'COALESCE(item.permanent_location_id, holdings.permanent_location_id)') !== false, 'Temporary report filters by the item home location with holdings fallback.');
+inventoryReportAssert(strpos($temporarySql, 'item.temporary_location_id IS NOT NULL') !== false, 'Temporary report requires an item-level temporary location.');
+
+$expectedItemStatuses079 = [
+    'Available', 'Checked out', 'Missing', 'Long missing', 'Aged to lost', 'Declared lost', 'Lost and paid',
+    'Claimed returned', 'In process', 'In process (non-requestable)', 'In transit', 'Awaiting pickup',
+    'Awaiting delivery', 'Paged', 'On order', 'Order closed', 'Restricted', 'Unavailable', 'Unknown',
+    'Withdrawn', 'Intellectual item',
+];
+foreach ($definitions079 as $slug => $reportDefinition) {
+    inventoryReportAssertSame(
+        $expectedColumns,
+        array_keys($reportDefinition),
+        $slug . ' has the complete report definition columns.'
+    );
+    inventoryReportAssertSame('inventory', $reportDefinition['category'], $slug . ' is in inventory.');
+    inventoryReportAssertSame('folio', $reportDefinition['data_source'], $slug . ' runs against FOLIO.');
+    inventoryReportAssertSame(10000, $reportDefinition['default_limit'], $slug . ' has its explicit 10000-row cap.');
+    inventoryReportAssertSame(1, $reportDefinition['is_active'], $slug . ' is active when installed.');
+    inventoryReportAssertSame('manual', $reportDefinition['created_by'], $slug . ' is marked as manually created.');
+    inventoryReportAssert(preg_match('/ORDER BY [\\s\\S]+\\nLIMIT 10000$/', $reportDefinition['sql_template']) === 1, $slug . ' ends with deterministic ordering and a numeric outer LIMIT.');
+
+    $reportParameters = json_decode($reportDefinition['parameters'], true);
+    inventoryReportAssert(is_array($reportParameters), 'Decode parameters for ' . $slug . '.');
+    foreach ($reportParameters as $parameter) {
+        if (($parameter['type'] ?? null) !== 'select') {
+            continue;
+        }
+        inventoryReportAssert(!empty($parameter['options_sql']), $slug . ' select has options_sql: ' . $parameter['name']);
+        inventoryReportAssert(!isset($parameter['options']), $slug . ' select does not use static options: ' . $parameter['name']);
+        app\services\LdpSqlPolicyService::validate($parameter['options_sql']);
+    }
+}
+
+$shelfParameters079 = json_decode($shelfDefinition['parameters'], true);
+$temporaryParameters079 = json_decode($temporaryDefinition['parameters'], true);
+$directoryParameters079 = json_decode($directoryDefinition['parameters'], true);
+inventoryReportAssertSame(['college', 'location', 'itemStatus', 'includeSuppressed'], array_column($shelfParameters079, 'name'), 'Shelf List exposes the required College and Location plus optional status and suppression selects.');
+inventoryReportAssertSame(['college', 'library', 'includeSuppressed'], array_column($temporaryParameters079, 'name'), 'Temporary Location exposes College, optional home Library, and suppression.');
+inventoryReportAssertSame(['college', 'active'], array_column($directoryParameters079, 'name'), 'Location Directory exposes College and Active.');
+inventoryReportAssertSame(true, $shelfParameters079[0]['required'], 'Shelf List College is required.');
+inventoryReportAssert(!array_key_exists('default', $shelfParameters079[0]), 'Shelf List College has no default.');
+inventoryReportAssertSame(true, $shelfParameters079[1]['required'], 'Shelf List Location is required.');
+inventoryReportAssert(!array_key_exists('default', $shelfParameters079[1]), 'Shelf List Location has no default.');
+inventoryReportAssertSame(false, $shelfParameters079[2]['required'], 'Shelf List Item status is optional.');
+inventoryReportAssertSame(true, $shelfParameters079[3]['required'], 'Shelf List Include suppressed is required.');
+inventoryReportAssertSame('no', $shelfParameters079[3]['default'], 'Shelf List excludes suppressed items by default.');
+inventoryReportAssertSame(true, $temporaryParameters079[0]['required'], 'Temporary Location College is required.');
+inventoryReportAssert(!array_key_exists('default', $temporaryParameters079[0]), 'Temporary Location College has no default.');
+inventoryReportAssertSame(false, $temporaryParameters079[1]['required'], 'Temporary Location Library is optional.');
+inventoryReportAssertSame(true, $temporaryParameters079[2]['required'], 'Temporary Location Include suppressed is required.');
+inventoryReportAssertSame('no', $temporaryParameters079[2]['default'], 'Temporary Location excludes suppressed items by default.');
+inventoryReportAssertSame(true, $directoryParameters079[0]['required'], 'Directory College is required.');
+inventoryReportAssert(!array_key_exists('default', $directoryParameters079[0]), 'Directory College has no default.');
+inventoryReportAssertSame(true, $directoryParameters079[1]['required'], 'Directory Active is required.');
+inventoryReportAssertSame('all', $directoryParameters079[1]['default'], 'Directory Active defaults to all locations.');
+
+$collegeOptions079 = $shelfParameters079[0]['options_sql'];
+inventoryReportAssert(strpos($collegeOptions079, "''::text AS value") !== false
+    && strpos($collegeOptions079, "'Choose a college'") !== false
+    && strpos($collegeOptions079, "'__all__', 'All colleges'") !== false
+    && strpos($collegeOptions079, 'campus.id::text') !== false,
+    'College picker has the required placeholder, All colleges, and text campus ids.'
+);
+$locationOptions079 = $shelfParameters079[1]['options_sql'];
+inventoryReportAssert(strpos($locationOptions079, "''::text AS value") !== false
+    && strpos($locationOptions079, "'Choose a location'") !== false
+    && strpos($locationOptions079, 'location.id::text') !== false
+    && strpos($locationOptions079, "campus.code || ' · '") !== false
+    && strpos($locationOptions079, 'WHERE location.id IS NOT NULL') !== false,
+    'Shelf List Location picker starts with its placeholder and labels each non-null location id with its campus code.'
+);
+$statusOptions079 = $shelfParameters079[2]['options_sql'];
+$statusRows079 = [];
+foreach ($expectedItemStatuses079 as $index => $status) {
+    $statusRows079[] = "('{$status}', '{$status}', {$index})";
+}
+inventoryReportAssertSame(
+    'SELECT value, label FROM (VALUES ' . implode(', ', $statusRows079) . ') AS choices(value, label, sort) ORDER BY sort',
+    $statusOptions079,
+    'Shelf List statuses use the exact ordered RPT-046 literal list.'
+);
+
+foreach ($definitions079 as $slug => $reportDefinition) {
+    $parameters = json_decode($reportDefinition['parameters'], true);
+    $report = new Rpt045ReportTemplate();
+    $report->slug = $slug;
+    $report->sql_template = $reportDefinition['sql_template'];
+    $report->parameters = $reportDefinition['parameters'];
+    $report->default_limit = $reportDefinition['default_limit'];
+    $sampleInputs = ['college' => '__all__'];
+    foreach ($parameters as $parameter) {
+        if ($parameter['name'] === 'location') {
+            $sampleInputs['location'] = '30000000-0000-4000-8000-000000000001';
+        } elseif (array_key_exists('default', $parameter)) {
+            $sampleInputs[$parameter['name']] = '';
+        } elseif (($parameter['type'] ?? null) === 'select') {
+            $sampleInputs[$parameter['name']] = '';
+        }
+    }
+    $bound = $report->bindParams($sampleInputs);
+    app\services\LdpSqlPolicyService::validate($bound['sql']);
+    $policyJob = new Rpt045QueryJob();
+    $policyJob->metadata = null;
+    $policyJob->sql_text = $bound['sql'];
+    $policyExportSql = $prepareExportSql->invoke($worker, $policyJob, 500000);
+    app\services\LdpSqlPolicyService::validate($policyExportSql);
+    inventoryReportAssertSame($bound['sql'], $policyExportSql, $slug . ' prepared export keeps deterministic order and the report cap.');
+    foreach ($parameters as $parameter) {
+        if (array_key_exists('default', $parameter)) {
+            inventoryReportAssertSame(
+                $parameter['default'],
+                $bound['params'][':' . $parameter['name']],
+                $slug . ' resolves the literal default for ' . $parameter['name'] . '.'
+            );
+        }
+    }
+}
+
+$shelfReport079 = new Rpt045ReportTemplate();
+$shelfReport079->sql_template = $shelfDefinition['sql_template'];
+$shelfReport079->parameters = $shelfDefinition['parameters'];
+$shelfReport079->default_limit = 10000;
+$directoryReport079 = new Rpt045ReportTemplate();
+$directoryReport079->sql_template = $directoryDefinition['sql_template'];
+$directoryReport079->parameters = $directoryDefinition['parameters'];
+$directoryReport079->default_limit = 10000;
+$temporaryReport079 = new Rpt045ReportTemplate();
+$temporaryReport079->sql_template = $temporaryDefinition['sql_template'];
+$temporaryReport079->parameters = $temporaryDefinition['parameters'];
+$temporaryReport079->default_limit = 10000;
+$requiredApp079 = \Yii::$app;
+\Yii::$app = (object)['response' => (object)['statusCode' => 200]];
+try {
+    foreach ([
+        [$shelfReport079, ['college' => '', 'location' => '30000000-0000-4000-8000-000000000001'], 'College'],
+        [$shelfReport079, ['college' => '__all__', 'location' => ''], 'Location'],
+        [$temporaryReport079, ['college' => '', 'library' => '', 'includeSuppressed' => 'no'], 'College'],
+        [$directoryReport079, ['college' => ''], 'College'],
+    ] as $requiredCase) {
+        $missing = app\services\ReportRunService::run($requiredCase[0], ['params' => $requiredCase[1]], 1, []);
+        inventoryReportAssertSame(400, \Yii::$app->response->statusCode, $requiredCase[2] . ' blank value is refused with HTTP 400.');
+        inventoryReportAssertSame(['error' => 'Missing required parameters: ' . $requiredCase[2]], $missing, $requiredCase[2] . ' blank value is reported as required.');
+        \Yii::$app->response->statusCode = 200;
+    }
+} finally {
+    \Yii::$app = $requiredApp079;
+}
+$directoryBound079 = $directoryReport079->bindParams(['college' => '__all__', 'active' => '']);
+inventoryReportAssertSame('all', $directoryBound079['params'][':active'], 'A blank Directory Active resolves to the literal all default.');
+
+$complete079Reports = [];
+foreach ($expected079Slugs as $slug) {
+    $complete079Reports[$slug] = ['slug' => $slug];
+}
+$complete079Db = new Rpt045MigrationDatabase($currentReport);
+$complete079Db->currentReports = $complete079Reports;
+inventoryReportAssertSame(true, app\services\InventoryReportMigrationRecognitionService::migrationAppearsApplied($complete079Db, '079_location_reports.sql'), '079 is recognized only when all three report slugs exist.');
+foreach ($expected079Slugs as $missingSlug) {
+    $incomplete079Db = new Rpt045MigrationDatabase($currentReport);
+    $incomplete079Db->currentReports = array_diff_key($complete079Reports, [$missingSlug => true]);
+    inventoryReportAssertSame(
+        false,
+        app\services\InventoryReportMigrationRecognitionService::migrationAppearsApplied($incomplete079Db, '079_location_reports.sql'),
+        '079 remains incomplete when ' . $missingSlug . ' is absent.'
+    );
+}
+
+$migration079Directory = inventoryReportTemporaryMigrationDirectory([$migration079Path]);
+try {
+    $complete079BaselineDb = new Rpt045MigrationDatabase($currentReport);
+    $complete079BaselineDb->currentReports = $complete079Reports;
+    $complete079Baseline = app\services\MigrationService::run($complete079BaselineDb, $migration079Directory, false);
+    inventoryReportAssertSame(['079_location_reports.sql'], $complete079Baseline['baselined'], 'An empty-ledger run baselines 079 when all mapped slugs exist.');
+    inventoryReportAssertSame([], $complete079BaselineDb->executed, 'A complete empty-ledger 079 baseline executes no inserts.');
+
+    $ordinaryComplete079Db = new Rpt045MigrationDatabase($currentReport);
+    $ordinaryComplete079Db->currentReports = $complete079Reports;
+    $ordinaryComplete079Db->ledger = [['filename' => '000_previous.sql', 'checksum' => str_repeat('a', 64)]];
+    $ordinaryComplete079 = app\services\MigrationService::run($ordinaryComplete079Db, $migration079Directory, false);
+    inventoryReportAssertSame(['079_location_reports.sql'], $ordinaryComplete079['baselined'], 'An ordinary-ledger run baselines a complete 079.');
+    inventoryReportAssertSame([], $ordinaryComplete079Db->executed, 'A complete ordinary-ledger 079 baseline executes no inserts.');
+
+    foreach ($expected079Slugs as $missingSlug) {
+        $incompleteReports = array_diff_key($complete079Reports, [$missingSlug => true]);
+        $emptyLedgerDb = new Rpt045MigrationDatabase($currentReport);
+        $emptyLedgerDb->currentReports = $incompleteReports;
+        $emptyLedgerRun = app\services\MigrationService::run($emptyLedgerDb, $migration079Directory, false);
+        inventoryReportAssertSame(['079_location_reports.sql'], $emptyLedgerRun['applied'], 'An empty-ledger run applies 079 when ' . $missingSlug . ' is the missing slug.');
+        inventoryReportAssertSame(app\services\MigrationService::splitSqlStatements($migration079), $emptyLedgerDb->executed, 'The empty-ledger run executes all three guarded inserts when ' . $missingSlug . ' is missing.');
+
+        $ordinaryLedgerDb = new Rpt045MigrationDatabase($currentReport);
+        $ordinaryLedgerDb->currentReports = $incompleteReports;
+        $ordinaryLedgerDb->ledger = [['filename' => '000_previous.sql', 'checksum' => str_repeat('b', 64)]];
+        $ordinaryLedgerRun = app\services\MigrationService::run($ordinaryLedgerDb, $migration079Directory, false);
+        inventoryReportAssertSame(['079_location_reports.sql'], $ordinaryLedgerRun['applied'], 'An ordinary-ledger run applies 079 when ' . $missingSlug . ' is the missing slug.');
+        inventoryReportAssertSame(app\services\MigrationService::splitSqlStatements($migration079), $ordinaryLedgerDb->executed, 'The ordinary-ledger run executes all three guarded inserts when ' . $missingSlug . ' is missing.');
+    }
+
+    $recorded079Db = new Rpt045MigrationDatabase($currentReport);
+    $recorded079Db->ledger = [['filename' => '079_location_reports.sql', 'checksum' => hash_file('sha256', $migration079Path)]];
+    $recorded079 = app\services\MigrationService::run($recorded079Db, $migration079Directory, false);
+    inventoryReportAssertSame(['079_location_reports.sql'], $recorded079['skipped'], 'A recorded 079 stays skipped after a report deletion.');
+    inventoryReportAssertSame([], $recorded079Db->executed, 'A recorded 079 does not refill deleted report rows.');
+
+    foreach ([[], [['filename' => '000_previous.sql', 'checksum' => str_repeat('c', 64)]]] as $existingLedger) {
+        $dry079Db = new Rpt045MigrationDatabase($currentReport);
+        $dry079Db->currentReports = array_diff_key($complete079Reports, ['location-directory' => true]);
+        $dry079Db->ledger = $existingLedger;
+        $reportsBefore = $dry079Db->currentReports;
+        $ledgerBefore = $dry079Db->ledger;
+        $dry079 = app\services\MigrationService::run($dry079Db, $migration079Directory, true);
+        inventoryReportAssertSame(['079_location_reports.sql'], $dry079['applied'], 'A 079 dry run with an existing ' . (empty($existingLedger) ? 'empty' : 'populated') . ' ledger reports the missing slug as to-apply.');
+        inventoryReportAssertSame([], $dry079Db->executed, 'A 079 dry run executes no report inserts.');
+        inventoryReportAssertSame($reportsBefore, $dry079Db->currentReports, 'A 079 dry run leaves report rows unchanged.');
+        inventoryReportAssertSame($ledgerBefore, $dry079Db->ledger, 'A 079 dry run records no migration row.');
+        inventoryReportAssertSame([], $dry079Db->writes, 'A 079 dry run makes no mock database writes.');
+    }
+} finally {
+    foreach (glob($migration079Directory . '/*.sql') as $path) {
+        unlink($path);
+    }
+    rmdir($migration079Directory);
+}
+
 $legacyRecognition = new ReflectionMethod(app\services\MigrationService::class, 'migrationAppearsApplied');
 if (PHP_VERSION_ID < 80100) {
     $legacyRecognition->setAccessible(true);
@@ -587,7 +853,7 @@ try {
     rmdir($combinedMigrationDirectory);
 }
 
-echo "PASS: RPT-045/046 report definitions, SQL policy, export cap and migration recognition\n";
+echo "PASS: RPT-045/046/047 report definitions, SQL policy, export cap and migration recognition\n";
 
 function inventoryReportEngineConnection(string $dsn, string $user, string $password): yii\db\Connection
 {
@@ -630,7 +896,7 @@ foreach ($engineConfigs as $label => $config) {
         }
     }
     if ($present === 0) {
-        fwrite(STDOUT, "SKIP: {$label} RPT-045/046 engine checks need {$environmentPrefix}_ADMIN_DSN/USER/PASSWORD and INVENTORY_REPORT_TEST_ALLOW_SCHEMA_CREATE=1.\n");
+        fwrite(STDOUT, "SKIP: {$label} RPT-045/046/047 engine checks need {$environmentPrefix}_ADMIN_DSN/USER/PASSWORD and INVENTORY_REPORT_TEST_ALLOW_SCHEMA_CREATE=1.\n");
     } elseif ($present !== 3) {
         fwrite(STDERR, "FAIL: {$label} has a partially configured disposable admin connection.\n");
         exit(1);
@@ -659,7 +925,7 @@ foreach ($configuredEngines as $label => $config) {
             ? preg_match('/^8\.0\.\d+(?:[^0-9]|$)/', $version) === 1 && !$isMariaDb
             : preg_match('/^10\.3\.39(?:[^0-9]|$)/', $version) === 1 && $isMariaDb;
         if (!$versionMatches) {
-            fwrite(STDOUT, "SKIP: {$label} RPT-045 engine check requires {$expectedVersion}; connected server reports {$version}.\n");
+            fwrite(STDOUT, "SKIP: {$label} RPT-045/046/047 engine check requires {$expectedVersion}; connected server reports {$version}.\n");
             continue;
         }
         $admin->createCommand('CREATE DATABASE `' . $schema . '` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci')->execute();
@@ -768,6 +1034,48 @@ foreach ($configuredEngines as $label => $config) {
         inventoryReportEngineAssert($pivotInsertedSecond === $pivotInsertedFirst, $label . ' leaves the newly inserted pivot unchanged on rerun.');
         inventoryReportEngineAssert($detailExistingAfterSecondReverse === $detailExistingBeforeReverse, $label . ' still preserves the edited detail row and updated_at on rerun.');
         fwrite(STDOUT, "PASS: RPT-046 {$label} ({$version}) guarded sibling inserts and idempotence\n");
+
+        $editedDirectoryReport = [
+            'slug' => 'location-directory', 'name' => 'Owner edited directory title', 'description' => 'Edited directory description',
+            'help_text' => 'Edited directory help', 'category' => 'other', 'sql_template' => 'SELECT 987', 'parameters' => '[]',
+            'data_source' => 'folio', 'default_limit' => 29, 'is_active' => 0, 'created_by' => 'ai',
+            'created_at' => '2026-06-07 08:09:10', 'updated_at' => '2026-07-08 09:10:11',
+        ];
+        $appDb->createCommand()->insert('report_templates', $editedDirectoryReport)->execute();
+        $directoryExistingBefore = $appDb->createCommand('SELECT * FROM report_templates WHERE slug = :slug', [':slug' => 'location-directory'])->queryOne();
+        $migration079File = ['filename' => '079_location_reports.sql', 'path' => $migration079Path];
+        app\services\MigrationService::executeMigrationFile($appDb, $migration079File);
+        $directoryExistingAfterFirst = $appDb->createCommand('SELECT * FROM report_templates WHERE slug = :slug', [':slug' => 'location-directory'])->queryOne();
+        $shelfInsertedFirst = $appDb->createCommand('SELECT * FROM report_templates WHERE slug = :slug', [':slug' => 'shelf-list-by-location'])->queryOne();
+        $temporaryInsertedFirst = $appDb->createCommand('SELECT * FROM report_templates WHERE slug = :slug', [':slug' => 'items-in-temporary-location'])->queryOne();
+        inventoryReportEngineAssert($directoryExistingAfterFirst === $directoryExistingBefore, $label . ' preserves the edited inactive 079 sibling and updated_at.');
+        inventoryReportEngineAssert(is_array($shelfInsertedFirst) && is_array($temporaryInsertedFirst), $label . ' inserts only the two missing 079 siblings.');
+        foreach ([
+            ['shelf-list-by-location', $shelfInsertedFirst],
+            ['items-in-temporary-location', $temporaryInsertedFirst],
+        ] as $insertedReport) {
+            $slug = $insertedReport[0];
+            $row = $insertedReport[1];
+            foreach (['name', 'description', 'help_text', 'sql_template'] as $field) {
+                inventoryReportEngineAssert($row[$field] === $definitions079[$slug][$field], $label . ' stores canonical 079 ' . $field . ' for ' . $slug . '.');
+            }
+            $storedParameters = is_string($row['parameters']) ? json_decode($row['parameters'], true) : $row['parameters'];
+            inventoryReportEngineAssert(
+                inventoryReportNormalizeJsonValue($storedParameters)
+                    === inventoryReportNormalizeJsonValue(json_decode($definitions079[$slug]['parameters'], true)),
+                $label . ' stores canonical 079 parameters for ' . $slug . '.'
+            );
+            inventoryReportEngineAssert((int)$row['default_limit'] === 10000 && (int)$row['is_active'] === 1, $label . ' inserts the 079 cap and active state for ' . $slug . '.');
+        }
+        app\services\MigrationService::executeMigrationFile($appDb, $migration079File);
+        $directoryExistingAfterSecond = $appDb->createCommand('SELECT * FROM report_templates WHERE slug = :slug', [':slug' => 'location-directory'])->queryOne();
+        $shelfInsertedSecond = $appDb->createCommand('SELECT * FROM report_templates WHERE slug = :slug', [':slug' => 'shelf-list-by-location'])->queryOne();
+        $temporaryInsertedSecond = $appDb->createCommand('SELECT * FROM report_templates WHERE slug = :slug', [':slug' => 'items-in-temporary-location'])->queryOne();
+        inventoryReportEngineAssert($directoryExistingAfterSecond === $directoryExistingBefore, $label . ' leaves the edited 079 sibling and updated_at unchanged on rerun.');
+        inventoryReportEngineAssert($shelfInsertedSecond === $shelfInsertedFirst, $label . ' leaves the new 079 Shelf List row unchanged on rerun.');
+        inventoryReportEngineAssert($temporaryInsertedSecond === $temporaryInsertedFirst, $label . ' leaves the new 079 Temporary Location row unchanged on rerun.');
+        inventoryReportEngineAssert(app\services\InventoryReportMigrationRecognitionService::migrationAppearsApplied($appDb, '079_location_reports.sql'), $label . ' recognizes all three 079 slugs.');
+        fwrite(STDOUT, "PASS: RPT-047 {$label} ({$version}) guarded sibling inserts and idempotence\n");
     } catch (Throwable $exception) {
         $engineFailures[] = $label . ': ' . $exception->getMessage();
     } finally {
