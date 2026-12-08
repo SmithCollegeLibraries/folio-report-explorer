@@ -2,13 +2,13 @@ DROP SCHEMA IF EXISTS inventory CASCADE;
 CREATE SCHEMA inventory;
 
 CREATE TABLE inventory.loccampus__t (
-  id uuid PRIMARY KEY,
+  id uuid,
   code text,
   name text NOT NULL
 );
 
 CREATE TABLE inventory.loclibrary__t (
-  id uuid PRIMARY KEY,
+  id uuid,
   name text NOT NULL,
   campus_id uuid
 );
@@ -21,7 +21,7 @@ CREATE TABLE inventory.location__t (
 );
 
 CREATE TABLE inventory.material_type__t (
-  id uuid PRIMARY KEY,
+  id uuid,
   name text NOT NULL
 );
 
@@ -42,7 +42,8 @@ CREATE TABLE inventory.item__t (
 INSERT INTO inventory.loccampus__t (id, code, name) VALUES
   ('10000000-0000-4000-8000-000000000001', 'SC', 'Smith College'),
   ('10000000-0000-4000-8000-000000000002', 'FC', 'Five Colleges'),
-  ('10000000-0000-4000-8000-000000000003', 'ZZ', 'Empty College');
+  ('10000000-0000-4000-8000-000000000003', 'ZZ', 'Empty College'),
+  (NULL, 'IDLESS', 'Campus without id');
 
 INSERT INTO inventory.loclibrary__t (id, name, campus_id) VALUES
   ('20000000-0000-4000-8000-000000000001', 'Neilson Library', '10000000-0000-4000-8000-000000000001'),
@@ -50,7 +51,8 @@ INSERT INTO inventory.loclibrary__t (id, name, campus_id) VALUES
   ('20000000-0000-4000-8000-000000000003', 'Five Colleges eresources', '10000000-0000-4000-8000-000000000002'),
   ('20000000-0000-4000-8000-000000000004', 'Empty Library', '10000000-0000-4000-8000-000000000003'),
   ('20000000-0000-4000-8000-000000000005', 'Shared Library', '10000000-0000-4000-8000-000000000001'),
-  ('20000000-0000-4000-8000-000000000006', 'Shared Library', '10000000-0000-4000-8000-000000000002');
+  ('20000000-0000-4000-8000-000000000006', 'Shared Library', '10000000-0000-4000-8000-000000000002'),
+  (NULL, 'Library without id', NULL);
 
 INSERT INTO inventory.location__t (id, name, library_id, campus_id) VALUES
   ('30000000-0000-4000-8000-000000000001', 'Neilson', '20000000-0000-4000-8000-000000000001', '10000000-0000-4000-8000-000000000001'),
@@ -65,7 +67,8 @@ INSERT INTO inventory.location__t (id, name, library_id, campus_id) VALUES
 INSERT INTO inventory.material_type__t (id, name) VALUES
   ('40000000-0000-4000-8000-000000000001', 'Book'),
   ('40000000-0000-4000-8000-000000000002', 'E-Book'),
-  ('40000000-0000-4000-8000-000000000003', 'Book');
+  ('40000000-0000-4000-8000-000000000003', 'Book'),
+  (NULL, 'Material type without id');
 
 -- Instance 4 has a holding record but no items and must not enter report measures.
 INSERT INTO inventory.holdings_record__t (id, instance_id) VALUES

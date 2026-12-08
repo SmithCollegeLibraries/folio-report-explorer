@@ -181,8 +181,10 @@ foreach ($parameters as $parameter) {
 $collegeSmith = '10000000-0000-4000-8000-000000000001';
 $collegeFive = '10000000-0000-4000-8000-000000000002';
 $collegeEmpty = '10000000-0000-4000-8000-000000000003';
+$collegeMissingA = '10000000-0000-4000-8000-000000000004';
 $libraryNeilson = '20000000-0000-4000-8000-000000000001';
 $libraryEmpty = '20000000-0000-4000-8000-000000000004';
+$libraryMissingA = '20000000-0000-4000-8000-000000000007';
 $librarySharedSmith = '20000000-0000-4000-8000-000000000005';
 $librarySharedFive = '20000000-0000-4000-8000-000000000006';
 $materialBook = '40000000-0000-4000-8000-000000000001';
@@ -369,6 +371,14 @@ $emptyLibraryInputs = array_merge($commonInputs, [
     'college' => '__all__', 'groupBy' => 'library', 'library' => $libraryEmpty,
 ]);
 inventoryPgFixtureAssertReportRows($pdo, $report, $emptyLibraryInputs, [], $expectedHeaders, $genericMaxRows);
+$missingCollegeInputs = array_merge($commonInputs, [
+    'college' => $collegeMissingA, 'groupBy' => 'college',
+]);
+inventoryPgFixtureAssertReportRows($pdo, $report, $missingCollegeInputs, [], $expectedHeaders, $genericMaxRows);
+$missingLibraryInputs = array_merge($commonInputs, [
+    'college' => '__all__', 'groupBy' => 'library', 'library' => $libraryMissingA,
+]);
+inventoryPgFixtureAssertReportRows($pdo, $report, $missingLibraryInputs, [], $expectedHeaders, $genericMaxRows);
 
 $truncatingSql = preg_replace('/LIMIT 10000$/', 'LIMIT 2', $definition['sql_template']);
 $expectedTruncatedRows = array_slice($expectedModes['library and material type'], 0, 2);
