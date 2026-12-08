@@ -244,59 +244,60 @@ $modes = [
     'material type' => array_merge($commonInputs, ['groupBy' => 'materialType']),
     'library and material type' => array_merge($commonInputs, ['groupBy' => 'library-material-type']),
 ];
+// The fixture's named values sort the same under C and en_US; missing lookup names use NULLS LAST.
 $expectedModes = [
     'college' => [
-        ['(none)', '(none)', '', '1', '1', '1', '1.00'],
-        ['(none)', '(none)', '', '1', '1', '1', '1.00'],
-        ['(none)', '(none)', '', '2', '2', '2', '1.00'],
         ['Five Colleges', 'Five Colleges', '', '1', '1', '1', '1.00'],
         ['Smith College', 'Smith College', '', '6', '8', '13', '2.17'],
+        ['(none)', '(none)', '', '1', '1', '1', '1.00'],
+        ['(none)', '(none)', '', '1', '1', '1', '1.00'],
+        ['(none)', '(none)', '', '2', '2', '2', '1.00'],
     ],
     'library' => [
-        ['(none)', '(none)', '', '2', '2', '2', '1.00'],
-        ['(none)', 'Brown Fine Arts Library', '', '1', '1', '1', '1.00'],
-        ['(none)', 'Brown Fine Arts Library', '', '1', '1', '1', '1.00'],
         ['Five Colleges', 'Five Colleges eresources', '', '1', '1', '1', '1.00'],
+        ['Smith College', 'Brown Fine Arts Library', '', '1', '1', '3', '3.00'],
+        ['Smith College', 'Neilson Library', '', '3', '4', '5', '1.67'],
         ['Smith College', '(none)', '', '1', '1', '1', '1.00'],
         ['Smith College', '(none)', '', '1', '1', '1', '1.00'],
         ['Smith College', '(none)', '', '0', '1', '3', null],
-        ['Smith College', 'Brown Fine Arts Library', '', '1', '1', '3', '3.00'],
-        ['Smith College', 'Neilson Library', '', '3', '4', '5', '1.67'],
+        ['(none)', 'Brown Fine Arts Library', '', '1', '1', '1', '1.00'],
+        ['(none)', 'Brown Fine Arts Library', '', '1', '1', '1', '1.00'],
+        ['(none)', '(none)', '', '2', '2', '2', '1.00'],
     ],
     'location' => [
-        ['(none)', '(none)', '', '1', '1', '1', '1.00'],
-        ['(none)', '(none)', '', '1', '1', '1', '1.00'],
-        ['(none)', 'Missing campus A location', '', '1', '1', '1', '1.00'],
-        ['(none)', 'Missing campus B location', '', '1', '1', '1', '1.00'],
         ['Five Colleges', 'Dict. of Literary Biography', '', '1', '1', '1', '1.00'],
         ['Smith College', 'Brown Fine Arts', '', '1', '1', '3', '3.00'],
         ['Smith College', 'Missing library A location', '', '1', '1', '1', '1.00'],
         ['Smith College', 'Missing library B location', '', '1', '1', '1', '1.00'],
         ['Smith College', 'Neilson', '', '3', '4', '5', '1.67'],
         ['Smith College', 'No-title location', '', '0', '1', '3', null],
+        ['(none)', 'Missing campus A location', '', '1', '1', '1', '1.00'],
+        ['(none)', 'Missing campus B location', '', '1', '1', '1', '1.00'],
+        ['(none)', '(none)', '', '1', '1', '1', '1.00'],
+        ['(none)', '(none)', '', '1', '1', '1', '1.00'],
     ],
     'material type' => [
-        ['All colleges', '(none)', '', '1', '1', '1', '1.00'],
-        ['All colleges', '(none)', '', '1', '1', '1', '1.00'],
-        ['All colleges', '(none)', '', '1', '2', '4', '4.00'],
         ['All colleges', 'Book', '', '8', '9', '10', '1.25'],
         ['All colleges', 'Book', '', '1', '1', '1', '1.00'],
         ['All colleges', 'E-Book', '', '1', '1', '1', '1.00'],
+        ['All colleges', '(none)', '', '1', '1', '1', '1.00'],
+        ['All colleges', '(none)', '', '1', '1', '1', '1.00'],
+        ['All colleges', '(none)', '', '1', '2', '4', '4.00'],
     ],
     'library and material type' => [
-        ['(none)', '(none)', 'Book', '2', '2', '2', '1.00'],
-        ['(none)', 'Brown Fine Arts Library', 'Book', '1', '1', '1', '1.00'],
-        ['(none)', 'Brown Fine Arts Library', 'Book', '1', '1', '1', '1.00'],
         ['Five Colleges', 'Five Colleges eresources', 'Book', '1', '1', '1', '1.00'],
-        ['Smith College', '(none)', 'Book', '1', '1', '1', '1.00'],
-        ['Smith College', '(none)', 'Book', '1', '1', '1', '1.00'],
-        ['Smith College', '(none)', '(none)', '0', '1', '3', null],
         ['Smith College', 'Brown Fine Arts Library', 'Book', '1', '1', '1', '1.00'],
         ['Smith College', 'Brown Fine Arts Library', '(none)', '1', '1', '1', '1.00'],
         ['Smith College', 'Brown Fine Arts Library', '(none)', '1', '1', '1', '1.00'],
         ['Smith College', 'Neilson Library', 'Book', '2', '2', '3', '1.50'],
         ['Smith College', 'Neilson Library', 'E-Book', '1', '1', '1', '1.00'],
         ['Smith College', 'Neilson Library', '(none)', '1', '1', '1', '1.00'],
+        ['Smith College', '(none)', 'Book', '1', '1', '1', '1.00'],
+        ['Smith College', '(none)', 'Book', '1', '1', '1', '1.00'],
+        ['Smith College', '(none)', '(none)', '0', '1', '3', null],
+        ['(none)', 'Brown Fine Arts Library', 'Book', '1', '1', '1', '1.00'],
+        ['(none)', 'Brown Fine Arts Library', 'Book', '1', '1', '1', '1.00'],
+        ['(none)', '(none)', 'Book', '2', '2', '2', '1.00'],
     ],
 ];
 foreach ($modes as $label => $inputs) {
@@ -316,21 +317,21 @@ $availableInputs = array_merge($commonInputs, [
     'college' => $collegeSmith, 'groupBy' => 'library', 'itemStatus' => 'Available',
 ]);
 inventoryPgFixtureAssertReportRows($pdo, $report, $availableInputs, [
-    ['Smith College', '(none)', '', '1', '1', '1', '1.00'],
-    ['Smith College', '(none)', '', '1', '1', '1', '1.00'],
     ['Smith College', 'Brown Fine Arts Library', '', '1', '1', '1', '1.00'],
     ['Smith College', 'Neilson Library', '', '2', '2', '2', '1.00'],
+    ['Smith College', '(none)', '', '1', '1', '1', '1.00'],
+    ['Smith College', '(none)', '', '1', '1', '1', '1.00'],
 ], $expectedHeaders, $genericMaxRows);
 
 $includeSuppressedInputs = array_merge($commonInputs, [
     'college' => $collegeSmith, 'groupBy' => 'library', 'includeSuppressed' => 'yes',
 ]);
 inventoryPgFixtureAssertReportRows($pdo, $report, $includeSuppressedInputs, [
+    ['Smith College', 'Brown Fine Arts Library', '', '1', '1', '3', '3.00'],
+    ['Smith College', 'Neilson Library', '', '3', '4', '6', '2.00'],
     ['Smith College', '(none)', '', '1', '1', '1', '1.00'],
     ['Smith College', '(none)', '', '1', '1', '1', '1.00'],
     ['Smith College', '(none)', '', '0', '1', '3', null],
-    ['Smith College', 'Brown Fine Arts Library', '', '1', '1', '3', '3.00'],
-    ['Smith College', 'Neilson Library', '', '3', '4', '6', '2.00'],
 ], $expectedHeaders, $genericMaxRows);
 
 $smithBookInputs = array_merge($commonInputs, [
