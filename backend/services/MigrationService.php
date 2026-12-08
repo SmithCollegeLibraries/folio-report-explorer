@@ -7,7 +7,7 @@ require_once __DIR__ . '/CatalogingMarcFieldFinderService.php';
 require_once __DIR__ . '/CatalogingReportMigrationRecognitionService.php';
 require_once __DIR__ . '/AcrlRetirementMigrationRecognitionService.php';
 require_once __DIR__ . '/AcrlQuestionAssignmentMigrationRecognitionService.php';
-require_once __DIR__ . '/BudgetYearFundReportMigrationRecognitionService.php'; require_once __DIR__ . '/VisualizationHistoryMigrationRecognitionService.php'; require_once __DIR__ . '/WeedingMigrationRecognitionService.php'; require_once __DIR__ . '/ItemCountCampusMigrationRecognitionService.php';
+require_once __DIR__ . '/BudgetYearFundReportMigrationRecognitionService.php'; require_once __DIR__ . '/VisualizationHistoryMigrationRecognitionService.php'; require_once __DIR__ . '/WeedingMigrationRecognitionService.php'; require_once __DIR__ . '/ItemCountCampusMigrationRecognitionService.php'; require_once __DIR__ . '/InventoryReportMigrationRecognitionService.php';
 
 class MigrationService
 {
@@ -125,7 +125,7 @@ class MigrationService
         }
         $files = $audit['files'];
         if (empty($appliedRows) && self::databaseAppearsCurrent($db)) {
-            return ItemCountCampusMigrationRecognitionService::baselineCurrentSchema($db, $files, $dryRun);
+            return InventoryReportMigrationRecognitionService::baselineCurrentSchema($db, $files, $dryRun);
         }
 
         $appliedByFilename = [];
@@ -467,7 +467,7 @@ class MigrationService
                 ]);
         }
 
-        return false;
+        return InventoryReportMigrationRecognitionService::migrationAppearsApplied($db, $filename);
     }
 
     private static function marcMissingTagReportAppearsComplete($db, bool $allowLegacy = false): bool
