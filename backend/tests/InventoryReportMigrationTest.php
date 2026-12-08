@@ -34,6 +34,34 @@ function inventoryReportAssertSame($expected, $actual, string $message): void
         . "\nActual: " . var_export($actual, true));
 }
 
+function inventoryReportNormalizeJsonValue($value)
+{
+    if (!is_array($value)) {
+        return $value;
+    }
+    foreach ($value as $key => $nested) {
+        $value[$key] = inventoryReportNormalizeJsonValue($nested);
+    }
+    $isList = $value === [] || array_keys($value) === range(0, count($value) - 1);
+    if (!$isList) {
+        ksort($value);
+    }
+    return $value;
+}
+
+$jsonOrderLeft = json_decode('{"name":"collection-size","nested":{"a":1,"b":2},"list":[{"x":"first","y":"one"},{"x":"second","y":"two"}]}', true);
+$jsonOrderRight = json_decode('{"list":[{"y":"one","x":"first"},{"y":"two","x":"second"}],"nested":{"b":2,"a":1},"name":"collection-size"}', true);
+inventoryReportAssertSame(
+    inventoryReportNormalizeJsonValue($jsonOrderLeft),
+    inventoryReportNormalizeJsonValue($jsonOrderRight),
+    'JSON comparison ignores object-key order recursively.'
+);
+$reorderedJsonList = json_decode('{"name":"collection-size","nested":{"a":1,"b":2},"list":[{"x":"second","y":"two"},{"x":"first","y":"one"}]}', true);
+inventoryReportAssert(
+    inventoryReportNormalizeJsonValue($jsonOrderLeft) !== inventoryReportNormalizeJsonValue($reorderedJsonList),
+    'JSON comparison preserves list order and exact values.'
+);
+
 function inventoryReportTemplatesSchemaSql(): string
 {
     $initSql = file_get_contents(__DIR__ . '/../../mysql/init.sql');
@@ -434,7 +462,8 @@ foreach ($configuredEngines as $label => $config) {
             ? json_decode($insertedFirst['parameters'], true)
             : $insertedFirst['parameters'];
         inventoryReportEngineAssert(
-            $storedParameters === json_decode($definition['parameters'], true),
+            inventoryReportNormalizeJsonValue($storedParameters)
+                === inventoryReportNormalizeJsonValue(json_decode($definition['parameters'], true)),
             $label . ' stores the canonical decoded parameters from migration 077.'
         );
         app\services\MigrationService::executeMigrationFile($appDb, $file);

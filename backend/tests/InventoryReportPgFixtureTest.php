@@ -123,6 +123,7 @@ class InventoryPgReportTemplate extends app\models\ReportTemplate
 {
     public $sql_template;
     public $parameters;
+    public $default_limit = 10000;
 }
 
 class InventoryPgQueryJob extends app\models\QueryJob
