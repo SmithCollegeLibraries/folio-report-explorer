@@ -6,6 +6,7 @@ final class InventoryReportMigrationRecognitionService
 {
     private const MIGRATIONS = [
         '077_collection_size_report.sql' => ['collection-size'],
+        '078_item_status_reports.sql' => ['item-status-by-library', 'missing-and-lost-items'],
     ];
 
     public static function migrationAppearsApplied($db, string $filename): bool

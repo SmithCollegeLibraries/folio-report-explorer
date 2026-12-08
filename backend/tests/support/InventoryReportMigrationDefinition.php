@@ -50,17 +50,23 @@ function inventoryReportSqlValue(string $expression)
     throw new RuntimeException('Unsupported report migration value: ' . $expression);
 }
 
-function inventoryReportLoadDefinition(string $migrationPath): array
+function inventoryReportNormalizeJsonValue($value)
 {
-    $migration = file_get_contents($migrationPath);
-    if (!is_string($migration)) {
-        throw new RuntimeException('Could not read the inventory report migration.');
+    if (!is_array($value)) {
+        return $value;
     }
-    $statements = app\services\MigrationService::splitSqlStatements($migration);
-    if (count($statements) !== 1) {
-        throw new RuntimeException('The inventory report migration must contain one guarded insert.');
+    foreach ($value as $key => $nested) {
+        $value[$key] = inventoryReportNormalizeJsonValue($nested);
     }
-    $statement = $statements[0];
+    $isList = $value === [] || array_keys($value) === range(0, count($value) - 1);
+    if (!$isList) {
+        ksort($value);
+    }
+    return $value;
+}
+
+function inventoryReportParseDefinition(string $statement): array
+{
     $columnStart = strpos($statement, '(`slug`');
     $columnEnd = $columnStart === false ? false : strpos($statement, ')', $columnStart + 1);
     $selectStart = stripos($statement, 'SELECT', $columnEnd === false ? 0 : $columnEnd);
@@ -78,5 +84,47 @@ function inventoryReportLoadDefinition(string $migrationPath): array
     if (count($columns) !== count($values)) {
         throw new RuntimeException('Report migration columns and values do not align.');
     }
-    return array_combine($columns, $values);
+    $definition = array_combine($columns, $values);
+    if (stripos(ltrim($statement), 'INSERT INTO `report_templates`') !== 0
+        || !isset($definition['slug'])
+        || strpos($statement, "\nFROM DUAL\nWHERE NOT EXISTS (SELECT 1 FROM `report_templates` WHERE `slug` = '"
+            . str_replace("'", "''", (string)$definition['slug']) . "')") === false) {
+        throw new RuntimeException('The inventory report statement is not a guarded report insert.');
+    }
+    return $definition;
+}
+
+function inventoryReportLoadDefinitions(string $migrationPath): array
+{
+    $migration = file_get_contents($migrationPath);
+    if (!is_string($migration)) {
+        throw new RuntimeException('Could not read the inventory report migration.');
+    }
+    $statements = app\services\MigrationService::splitSqlStatements($migration);
+    if (!$statements) {
+        throw new RuntimeException('The inventory report migration has no guarded inserts.');
+    }
+
+    $definitions = [];
+    foreach ($statements as $statement) {
+        $definition = inventoryReportParseDefinition($statement);
+        $slug = $definition['slug'] ?? null;
+        if (!is_string($slug) || $slug === '') {
+            throw new RuntimeException('The inventory report migration has an empty report slug.');
+        }
+        if (array_key_exists($slug, $definitions)) {
+            throw new RuntimeException('The inventory report migration repeats slug: ' . $slug);
+        }
+        $definitions[$slug] = $definition;
+    }
+    return $definitions;
+}
+
+function inventoryReportLoadDefinition(string $migrationPath): array
+{
+    $definitions = inventoryReportLoadDefinitions($migrationPath);
+    if (count($definitions) !== 1) {
+        throw new RuntimeException('The inventory report migration must contain one guarded insert.');
+    }
+    return reset($definitions);
 }
