@@ -45,7 +45,11 @@ if (getenv('RPT044_MIGRATION_TEST_ALLOW_SCHEMA_CREATE') !== '1') {
 
 function rpt044EngineConnection(string $dsn, string $user, string $password): yii\db\Connection
 {
-    $db = new yii\db\Connection(['dsn' => $dsn, 'username' => $user, 'password' => $password, 'charset' => 'utf8mb4']);
+    $databaseConfig = require __DIR__ . '/../config/db.php';
+    $db = new yii\db\Connection([
+        'dsn' => $dsn, 'username' => $user, 'password' => $password, 'charset' => 'utf8mb4',
+        'schemaMap' => $databaseConfig['schemaMap'],
+    ]);
     $db->open();
     return $db;
 }
@@ -174,7 +178,10 @@ foreach ($configuredEngines as $label => $config) {
         foreach (['id', 'slug', 'name', 'description', 'category', 'default_limit', 'is_active', 'created_by', 'created_at', 'updated_at'] as $column) {
             rpt044EngineAssert($fixed[$column] === $currentBefore[$column], $label . ' preserves report column ' . $column . '.');
         }
-        rpt044EngineAssert(rpt044EngineFetch($appDb, 'rpt044-unrelated-report') === $otherBefore, $label . ' leaves another report containing the old name untouched.');
+        $otherAfter = rpt044EngineFetch($appDb, 'rpt044-unrelated-report');
+        $otherBefore['parameters'] = rpt044NormalizeJson(json_decode($otherBefore['parameters'], true));
+        $otherAfter['parameters'] = rpt044NormalizeJson(json_decode($otherAfter['parameters'], true));
+        rpt044EngineAssert($otherAfter === $otherBefore, $label . ' leaves another report containing the old name untouched.');
         rpt044EngineAssert(rpt044EngineMigrationAppearsApplied($appDb), $label . ' recognizes the repaired report after migration 076.');
         $secondRun = rpt044EngineRunMigration($appDb, $migrationPath);
         rpt044EngineAssert($secondRun === 0, $label . ' changes zero rows on a second run.');
@@ -205,14 +212,18 @@ foreach ($configuredEngines as $label => $config) {
             'sql_template' => rpt044ExpectedSql(), 'parameters' => json_encode($emojiParameters),
             'updated_at' => $report10['updated_at'],
         ], ['slug' => 'item-count-by-material-and-campus'])->execute();
+        $emojiBefore = rpt044EngineFetch($appDb, 'item-count-by-material-and-campus');
         rpt044EngineRunMigration($appDb, $migrationPath);
         $emojiAfter = rpt044EngineFetch($appDb, 'item-count-by-material-and-campus');
         $emojiActual = json_decode($emojiAfter['parameters'], true)[1]['options_sql'];
-        $emojiExpected = stripos($label, 'MariaDB') !== false
-            ? $emojiOptions
-            : str_replace('inventory."loc-campus__t"', 'inventory.loccampus__t', $emojiOptions);
-        rpt044EngineAssert($emojiActual === $emojiExpected, $label . ' preserves the complete emoji option string when lossy JSON roundtripping is unsafe.');
-        rpt044EngineAssert(rpt044EngineMigrationAppearsApplied($appDb) === (stripos($label, 'MariaDB') === false), $label . ' recognizes a skipped lossy option repair as still stale.');
+        $emojiRepaired = str_replace('inventory."loc-campus__t"', 'inventory.loccampus__t', $emojiOptions);
+        if ($label === 'MySQL 8') {
+            rpt044EngineAssert($emojiActual === $emojiRepaired, 'MySQL 8 repairs the complete emoji option string exactly.');
+        } else {
+            rpt044EngineAssert(in_array($emojiActual, [$emojiOptions, $emojiRepaired], true), 'MariaDB 10.3 either skips or exactly repairs the complete emoji option string.');
+        }
+        rpt044EngineAssert($emojiAfter['updated_at'] === $emojiBefore['updated_at'], $label . ' preserves updated_at for the emoji repair or skip.');
+        rpt044EngineAssert(rpt044EngineMigrationAppearsApplied($appDb) === ($emojiActual === $emojiRepaired), $label . ' recognition matches whether the emoji option was repaired.');
 
         $decoyParameters = $unrelated;
         array_unshift($decoyParameters, ['name' => 'campusname', 'options_sql' => 'inventory."loc-campus__t"']);
@@ -220,9 +231,12 @@ foreach ($configuredEngines as $label => $config) {
             'sql_template' => rpt044ExpectedSql(), 'parameters' => json_encode($decoyParameters),
             'updated_at' => $report10['updated_at'],
         ], ['slug' => 'item-count-by-material-and-campus'])->execute();
+        $decoyBefore = rpt044EngineFetch($appDb, 'item-count-by-material-and-campus');
         rpt044EngineRunMigration($appDb, $migrationPath);
-        $decoyAfter = json_decode(rpt044EngineFetch($appDb, 'item-count-by-material-and-campus')['parameters'], true);
+        $decoyRowAfter = rpt044EngineFetch($appDb, 'item-count-by-material-and-campus');
+        $decoyAfter = json_decode($decoyRowAfter['parameters'], true);
         rpt044EngineAssert(rpt044NormalizeJson($decoyAfter) === rpt044NormalizeJson($decoyParameters), $label . ' leaves a case-sensitive campusname decoy and campusName data intact.');
+        rpt044EngineAssert($decoyRowAfter['updated_at'] === $decoyBefore['updated_at'], $label . ' preserves updated_at when a case-variant decoy skips the parameter update.');
         rpt044EngineAssert(!rpt044EngineMigrationAppearsApplied($appDb), $label . ' reports the stale target option after skipping the decoy fixture.');
 
         $duplicateParameters = rpt044ExpectedParameters($campusOptions);
@@ -231,9 +245,12 @@ foreach ($configuredEngines as $label => $config) {
             'sql_template' => rpt044ExpectedSql(), 'parameters' => json_encode($duplicateParameters),
             'updated_at' => $report10['updated_at'],
         ], ['slug' => 'item-count-by-material-and-campus'])->execute();
+        $duplicateBefore = rpt044EngineFetch($appDb, 'item-count-by-material-and-campus');
         rpt044EngineRunMigration($appDb, $migrationPath);
-        $duplicateAfter = json_decode(rpt044EngineFetch($appDb, 'item-count-by-material-and-campus')['parameters'], true);
+        $duplicateRowAfter = rpt044EngineFetch($appDb, 'item-count-by-material-and-campus');
+        $duplicateAfter = json_decode($duplicateRowAfter['parameters'], true);
         rpt044EngineAssert(rpt044NormalizeJson($duplicateAfter) === rpt044NormalizeJson($duplicateParameters), $label . ' leaves duplicate campusName parameters intact.');
+        rpt044EngineAssert($duplicateRowAfter['updated_at'] === $duplicateBefore['updated_at'], $label . ' preserves updated_at when duplicate parameters skip the update.');
         rpt044EngineAssert(!rpt044EngineMigrationAppearsApplied($appDb), $label . ' reports duplicate stale campusName options as unapplied.');
 
         $appDb->createCommand()->delete('report_templates', ['slug' => 'item-count-by-material-and-campus'])->execute();

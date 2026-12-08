@@ -142,7 +142,8 @@ rpt044Assert(stripos($migration, 'INSERT') === false && stripos($migration, 'REP
 rpt044Assert(substr_count($migration, 'updated_at = updated_at') === 2, 'Both updates preserve the historical timestamp.');
 rpt044Assert(strpos($migrationStatements[0], 'LOCATE(') !== false && strpos($migrationStatements[0], 'sql_template = REPLACE(') !== false, 'The SQL field update is guarded by its own stale fragment.');
 rpt044Assert(strpos($migrationStatements[1], 'JSON_SEARCH(') !== false && strpos($migrationStatements[1], 'JSON_UNQUOTE(') !== false && strpos($migrationStatements[1], 'JSON_SET(') !== false, 'The campusName option path is found, decoded and set through JSON functions.');
-rpt044Assert(strpos($migrationStatements[1], "JSON_SEARCH(parameters, 'all'") !== false && strpos($migrationStatements[1], 'JSON_LENGTH(') !== false && strpos($migrationStatements[1], "COLLATE utf8mb4_general_ci") !== false, 'The option update requires a unique case-insensitive parameter-name match.');
+rpt044Assert(strpos($migrationStatements[1], "JSON_SEARCH(LOWER(parameters), 'all', 'campusname'") !== false && strpos($migrationStatements[1], 'JSON_LENGTH(') !== false, 'The option update requires a unique engine-independent case-insensitive name match.');
+rpt044Assert(strpos($migrationStatements[1], "JSON_SEARCH(parameters, 'one', 'campusName'") !== false, 'The option update finds the exact case-sensitive campusName path.');
 rpt044Assert(strpos($migrationStatements[1], 'BINARY JSON_EXTRACT') !== false && strpos($migrationStatements[1], 'JSON_QUOTE(JSON_UNQUOTE(') !== false, 'The option update skips lossy JSON decode/re-encode round trips.');
 foreach ($migrationStatements as $statement) {
     rpt044Assert(strpos($statement, "WHERE slug = 'item-count-by-material-and-campus'") !== false, 'Each update selects report 10 by slug.');

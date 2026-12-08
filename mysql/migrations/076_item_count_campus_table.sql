@@ -7,11 +7,11 @@ WHERE slug = 'item-count-by-material-and-campus'
 UPDATE report_templates
 SET parameters = JSON_SET(
         parameters,
-        REPLACE(JSON_UNQUOTE(JSON_SEARCH(parameters, 'one', _utf8mb4'campusName' COLLATE utf8mb4_general_ci, NULL, '$[*].name')), '.name', '.options_sql'),
+        REPLACE(JSON_UNQUOTE(JSON_SEARCH(parameters, 'one', 'campusName', NULL, '$[*].name')), '.name', '.options_sql'),
         REPLACE(
             JSON_UNQUOTE(JSON_EXTRACT(
                 parameters,
-                REPLACE(JSON_UNQUOTE(JSON_SEARCH(parameters, 'one', _utf8mb4'campusName' COLLATE utf8mb4_general_ci, NULL, '$[*].name')), '.name', '.options_sql')
+                REPLACE(JSON_UNQUOTE(JSON_SEARCH(parameters, 'one', 'campusName', NULL, '$[*].name')), '.name', '.options_sql')
             )),
             'inventory."loc-campus__t"',
             'inventory.loccampus__t'
@@ -19,22 +19,23 @@ SET parameters = JSON_SET(
     ),
     updated_at = updated_at
 WHERE slug = 'item-count-by-material-and-campus'
-  AND JSON_LENGTH(JSON_SEARCH(parameters, 'all', _utf8mb4'campusName' COLLATE utf8mb4_general_ci, NULL, '$[*].name')) = 1
+  AND JSON_LENGTH(JSON_SEARCH(LOWER(parameters), 'all', 'campusname', NULL, '$[*].name')) = 1
+  AND JSON_SEARCH(parameters, 'one', 'campusName', NULL, '$[*].name') IS NOT NULL
   AND BINARY JSON_UNQUOTE(JSON_EXTRACT(
       parameters,
-      JSON_UNQUOTE(JSON_SEARCH(parameters, 'one', _utf8mb4'campusName' COLLATE utf8mb4_general_ci, NULL, '$[*].name'))
+      JSON_UNQUOTE(JSON_SEARCH(parameters, 'one', 'campusName', NULL, '$[*].name'))
   )) = BINARY 'campusName'
   AND LOCATE(
       'inventory."loc-campus__t"',
       JSON_UNQUOTE(JSON_EXTRACT(
           parameters,
-          REPLACE(JSON_UNQUOTE(JSON_SEARCH(parameters, 'one', _utf8mb4'campusName' COLLATE utf8mb4_general_ci, NULL, '$[*].name')), '.name', '.options_sql')
+          REPLACE(JSON_UNQUOTE(JSON_SEARCH(parameters, 'one', 'campusName', NULL, '$[*].name')), '.name', '.options_sql')
       ))
   ) > 0
   AND BINARY JSON_EXTRACT(
       parameters,
-      REPLACE(JSON_UNQUOTE(JSON_SEARCH(parameters, 'one', _utf8mb4'campusName' COLLATE utf8mb4_general_ci, NULL, '$[*].name')), '.name', '.options_sql')
+      REPLACE(JSON_UNQUOTE(JSON_SEARCH(parameters, 'one', 'campusName', NULL, '$[*].name')), '.name', '.options_sql')
   ) = BINARY JSON_QUOTE(JSON_UNQUOTE(JSON_EXTRACT(
       parameters,
-      REPLACE(JSON_UNQUOTE(JSON_SEARCH(parameters, 'one', _utf8mb4'campusName' COLLATE utf8mb4_general_ci, NULL, '$[*].name')), '.name', '.options_sql')
+      REPLACE(JSON_UNQUOTE(JSON_SEARCH(parameters, 'one', 'campusName', NULL, '$[*].name')), '.name', '.options_sql')
   )));
