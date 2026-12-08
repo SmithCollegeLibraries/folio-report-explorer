@@ -49,9 +49,9 @@ Titles counts distinct instances reached through the counted items; Holdings cou
          ELSE ''''
     END AS material_type_key,
     CASE WHEN p.group_by = ''library-material-type'' THEN material_type.name ELSE '''' END AS material_type_sort_name,
-    holdings.instance_id::text AS instance_id,
-    item.holdings_record_id::text AS holdings_id,
-    item.id::text AS item_id
+    holdings.instance_id AS instance_id,
+    item.holdings_record_id AS holdings_id,
+    item.id AS item_id
   FROM inventory.item__t AS item
   CROSS JOIN params AS p
   LEFT JOIN inventory.location__t AS location ON location.id = item.effective_location_id
