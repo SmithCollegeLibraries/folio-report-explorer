@@ -7,7 +7,7 @@ require_once __DIR__ . '/CatalogingMarcFieldFinderService.php';
 require_once __DIR__ . '/CatalogingReportMigrationRecognitionService.php';
 require_once __DIR__ . '/AcrlRetirementMigrationRecognitionService.php';
 require_once __DIR__ . '/AcrlQuestionAssignmentMigrationRecognitionService.php';
-require_once __DIR__ . '/BudgetYearFundReportMigrationRecognitionService.php'; require_once __DIR__ . '/VisualizationHistoryMigrationRecognitionService.php'; require_once __DIR__ . '/WeedingMigrationRecognitionService.php';
+require_once __DIR__ . '/BudgetYearFundReportMigrationRecognitionService.php'; require_once __DIR__ . '/VisualizationHistoryMigrationRecognitionService.php'; require_once __DIR__ . '/WeedingMigrationRecognitionService.php'; require_once __DIR__ . '/ItemCountCampusMigrationRecognitionService.php';
 
 class MigrationService
 {
@@ -41,7 +41,7 @@ class MigrationService
         $files = [];
         foreach ($paths as $path) {
             $filename = basename($path);
-            $number = self::migrationNumber($filename);
+            $number = preg_match('/^(\d+)_/', $filename, $matches) === 1 ? $matches[1] : '';
             $sql = (string)file_get_contents($path);
             $files[] = [
                 'path' => $path,
@@ -117,17 +117,15 @@ class MigrationService
         self::ensureSchemaTable($db);
         $appliedRows = self::loadAppliedRows($db);
         $audit = self::auditDirectory($directory, $appliedRows);
-
         if (!empty($audit['duplicateNumbers'])) {
             throw new \RuntimeException('Duplicate migration numbers found: ' . json_encode($audit['duplicateNumbers']));
         }
         if (!empty($audit['changedChecksums'])) {
             throw new \RuntimeException('Applied migration checksums changed: ' . json_encode($audit['changedChecksums']));
         }
-
         $files = $audit['files'];
         if (empty($appliedRows) && self::databaseAppearsCurrent($db)) {
-            return WeedingMigrationRecognitionService::baselineCurrentSchema($db, $files, $dryRun);
+            return ItemCountCampusMigrationRecognitionService::baselineCurrentSchema($db, $files, $dryRun);
         }
 
         $appliedByFilename = [];
@@ -156,12 +154,23 @@ class MigrationService
             }
 
             $started = microtime(true);
-            self::executeMigrationFile($db, $file); if ($file['filename'] === '068_marc_field_combination_finder.sql' && !self::migrationAppearsApplied($db, $file['filename'])) throw new \RuntimeException('Migration 068 did not install the canonical MARC combination finder definition.'); if ($file['filename'] === '069_marc_combination_finder_record_scopes.sql' && !self::migrationAppearsApplied($db, $file['filename'])) throw new \RuntimeException('Migration 069 did not install the canonical MARC combination finder definition.'); if ($file['filename'] === '072_shared_record_check.sql' && !self::migrationAppearsApplied($db, $file['filename'])) throw new \RuntimeException('Migration 072 did not install the canonical shared record report.');
+            self::executeMigrationFile($db, $file);
+            $warning = self::pendingMigrationWarning($db, $file);
+            if ($warning !== null) {
+                $result['warnings'][] = $warning;
+                continue;
+            }
             self::recordApplied($db, $file, (int)round((microtime(true) - $started) * 1000));
             $result['applied'][] = $file['filename'];
         }
 
         return $result;
+    }
+
+    private static function pendingMigrationWarning($db, array $file): ?string
+    {
+        if ($file['filename'] !== '076_item_count_campus_table.sql') return null;
+        return ItemCountCampusMigrationRecognitionService::warningIfUnapplied($db);
     }
 
     public static function ensureSchemaTable($db): void
@@ -174,7 +183,6 @@ class MigrationService
         if ($db->schema->getTableSchema('schema_migrations', true) === null) {
             return [];
         }
-
         return $db->createCommand('SELECT filename, checksum FROM schema_migrations ORDER BY filename')->queryAll();
     }
 
@@ -438,7 +446,7 @@ class MigrationService
             case '061_retire_acrl_statistics.sql': return AcrlRetirementMigrationRecognitionService::retirementAppearsComplete($db); case '064_visualization_history.sql': return VisualizationHistoryMigrationRecognitionService::visualizationHistoryAppearsComplete($db); case '065_visualization_history_version.sql': return VisualizationHistoryMigrationRecognitionService::visualizationHistoryVersionAppearsComplete($db);
             case '066_acrl_question_assignments.sql': case '067_acrl_invites.sql': case '071_vea_gate_zones.sql': case '073_acrl_institutions.sql': case '074_acrl_institution_members.sql':
                 return AcrlQuestionAssignmentMigrationRecognitionService::migrationSchemaAppearsComplete($db, $filename);
-            case '075_weeding.sql': return WeedingMigrationRecognitionService::schemaAppearsComplete($db);
+            case '075_weeding.sql': return WeedingMigrationRecognitionService::schemaAppearsComplete($db); case '076_item_count_campus_table.sql': return ItemCountCampusMigrationRecognitionService::migrationAppearsApplied($db);
             case '044_query_feedback_reuse_trust.sql':
                 return self::hasColumns($db, 'ai_query_feedback', [
                     'generation_id',
@@ -517,7 +525,6 @@ class MigrationService
                 return false;
             }
         }
-
         return true;
     }
 
@@ -526,7 +533,6 @@ class MigrationService
         if (!self::hasTable($db, $table)) {
             return false;
         }
-
         return (int)$db->createCommand("SELECT COUNT(*) FROM {$table} WHERE {$where}", $params)->queryScalar() > 0;
     }
 
@@ -535,7 +541,6 @@ class MigrationService
         if (!self::hasTable($db, $table)) {
             return 0;
         }
-
         return (int)$db->createCommand("SELECT COUNT(*) FROM {$table}")->queryScalar();
     }
 
@@ -552,11 +557,6 @@ class MigrationService
         )->queryOne();
 
         return is_array($row) && stripos((string)($row['COLUMN_TYPE'] ?? ''), $needle) !== false;
-    }
-
-    private static function migrationNumber(string $filename): string
-    {
-        return preg_match('/^(\d+)_/', $filename, $matches) === 1 ? $matches[1] : '';
     }
 
     private static function nonIdempotentRiskReasons(string $sql): array

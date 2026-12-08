@@ -134,6 +134,12 @@ try {
 unlink($emptyMigration);
 weedingMigrationAssert($incompleteInstallRejected, 'Migration 075 must be validated after its SQL executes.');
 
+$discoveredMigrationNames = array_column(
+    app\services\MigrationService::discoverMigrationFiles(__DIR__ . '/../../mysql/migrations'),
+    'filename'
+);
+weedingMigrationAssert(in_array('075_weeding.sql', $discoveredMigrationNames, true), 'Migration 075 remains discoverable by its stable filename.');
+
 echo "PASS: Weeding config and migration recognition checks passed\n";
 
 $engineConfigs = [

@@ -9,6 +9,7 @@ require __DIR__ . '/../vendor/yiisoft/yii2/Yii.php';
 require_once __DIR__ . '/../services/FolioSchemaService.php';
 require_once __DIR__ . '/../services/SqlBuilderService.php';
 require_once __DIR__ . '/../services/LdpSqlPolicyService.php';
+require_once __DIR__ . '/support/SeedSqlLiteralDecoder.php';
 
 use app\commands\ExportWorkerController;
 use app\models\QueryJob;
@@ -38,31 +39,6 @@ class SeedReportPolicyJob extends QueryJob
     }
 }
 
-function seedReportPolicyDecode(string $value): string
-{
-    $value = str_replace("''", "'", $value);
-    $decoded = '';
-    $length = strlen($value);
-    for ($index = 0; $index < $length; $index++) {
-        if ($value[$index] !== '\\' || $index + 1 >= $length) {
-            $decoded .= $value[$index];
-            continue;
-        }
-
-        $index++;
-        switch ($value[$index]) {
-            case '0': $decoded .= "\0"; break;
-            case 'b': $decoded .= "\x08"; break;
-            case 'n': $decoded .= "\n"; break;
-            case 'r': $decoded .= "\r"; break;
-            case 't': $decoded .= "\t"; break;
-            case 'Z': $decoded .= "\x1a"; break;
-            default: $decoded .= $value[$index]; break;
-        }
-    }
-    return $decoded;
-}
-
 function seedReportPolicyAssertSame($expected, $actual, string $message): void
 {
     if ($expected !== $actual) {
@@ -88,42 +64,17 @@ function seedReportPolicyParseValues(string $statement, int $statementNumber): a
     $values = [];
     $length = strlen($statement);
     $offset = $rowStart + 1;
-    for ($field = 0; $field < 8; $field++) {
+    while ($offset < $length) {
         while ($offset < $length && ctype_space($statement[$offset])) {
             $offset++;
         }
         if ($offset >= $length || $statement[$offset] === ')') {
-            seedReportPolicyFail("Report statement {$statementNumber} has fewer than eight values.");
+            seedReportPolicyFail("Report statement {$statementNumber} has an incomplete VALUES row.");
         }
 
         $quoted = $statement[$offset] === "'";
         if ($quoted) {
-            $offset++;
-            $value = '';
-            $closed = false;
-            while ($offset < $length) {
-                $character = $statement[$offset];
-                if ($character === '\\' && $offset + 1 < $length) {
-                    $value .= $character . $statement[$offset + 1];
-                    $offset += 2;
-                    continue;
-                }
-                if ($character === "'") {
-                    if ($offset + 1 < $length && $statement[$offset + 1] === "'") {
-                        $value .= "''";
-                        $offset += 2;
-                        continue;
-                    }
-                    $offset++;
-                    $closed = true;
-                    break;
-                }
-                $value .= $character;
-                $offset++;
-            }
-            if (!$closed) {
-                seedReportPolicyFail("Report statement {$statementNumber} has an unterminated string value.");
-            }
+            $value = seedReportPolicyScanQuotedValue($statement, $offset);
         } else {
             $valueStart = $offset;
             while ($offset < $length && $statement[$offset] !== ',' && $statement[$offset] !== ')') {
@@ -139,18 +90,27 @@ function seedReportPolicyParseValues(string $statement, int $statementNumber): a
         while ($offset < $length && ctype_space($statement[$offset])) {
             $offset++;
         }
-        if ($field < 7 && $offset < $length && $statement[$offset] === ',') {
+        if ($offset < $length && $statement[$offset] === ',') {
             $offset++;
             continue;
         }
-        if ($field === 7 && $offset < $length
-            && ($statement[$offset] === ',' || $statement[$offset] === ')')) {
+        if ($offset < $length && $statement[$offset] === ')') {
+            if (count($values) < 8) {
+                seedReportPolicyFail("Report statement {$statementNumber} has fewer than eight values.");
+            }
+            $offset++;
+            while ($offset < $length && ctype_space($statement[$offset])) {
+                $offset++;
+            }
+            if ($offset >= $length || $statement[$offset] !== ';') {
+                seedReportPolicyFail("Report statement {$statementNumber} has no VALUES terminator.");
+            }
             return $values;
         }
         seedReportPolicyFail("Report statement {$statementNumber} has an invalid VALUES separator.");
     }
 
-    return $values;
+    seedReportPolicyFail("Report statement {$statementNumber} has an unterminated VALUES row.");
 }
 
 function seedReportPolicyStringValue(array $values, int $index, int $statementNumber): string

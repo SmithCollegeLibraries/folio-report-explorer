@@ -47,7 +47,8 @@ acquisitionsMigrationAssert(
 );
 
 $files = app\services\MigrationService::discoverMigrationFiles();
-$last = end($files);
-acquisitionsMigrationAssert($last['filename'] === '075_weeding.sql', 'Migration 075 is the newest migration.');
+$filenames = array_column($files, 'filename');
+acquisitionsMigrationAssert(in_array('048_quarterly_open_orders_report.sql', $filenames, true), 'Migration 048 remains discoverable.');
+acquisitionsMigrationAssert(in_array('056_open_order_report_expansion.sql', $filenames, true), 'Migration 056 remains discoverable.');
 
 echo "Acquisitions open-orders migration recognition checks passed\n";
