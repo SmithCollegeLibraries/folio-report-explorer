@@ -325,6 +325,34 @@ itemStatusFixtureAssertReport(
     $detailColumns,
     $bothBoundRows
 );
+itemStatusFixtureAssertReport(
+    $pdo,
+    $missingLostReport,
+    array_merge($smithDetailInputs, ['statusDateTo' => '2026-01-13']),
+    $detailColumns,
+    [$detailByHrid['it000003']]
+);
+itemStatusFixtureAssertReport(
+    $pdo,
+    $missingLostReport,
+    array_merge($smithDetailInputs, ['statusDateFrom' => '2026-07-14']),
+    $detailColumns,
+    [$detailByHrid['it000006']]
+);
+itemStatusFixtureAssertReport(
+    $pdo,
+    $missingLostReport,
+    array_merge($smithDetailInputs, ['statusDateTo' => '2026-07-13']),
+    $detailColumns,
+    [$detailByHrid['it000003'], $detailByHrid['it000004'], $detailByHrid['it000005'], $detailByHrid['it000008'], $detailByHrid['it000025']]
+);
+itemStatusFixtureAssertReport(
+    $pdo,
+    $missingLostReport,
+    array_merge($smithDetailInputs, ['statusDateFrom' => '2026-07-13', 'statusDateTo' => '2026-07-13']),
+    $detailColumns,
+    [$detailByHrid['it000005']]
+);
 itemStatusFixtureAssertReport($pdo, $missingLostReport, array_merge($smithDetailInputs, ['library' => $librarySmith]), $detailColumns, array_slice($detailRows, 0, 6));
 itemStatusFixtureAssertReport($pdo, $missingLostReport, array_merge($smithDetailInputs, ['library' => $libraryStale]), $detailColumns, []);
 itemStatusFixtureAssertReport($pdo, $missingLostReport, ['college' => '__all__', 'library' => '', 'statusGroup' => 'all', 'statusDateFrom' => '', 'statusDateTo' => '', 'includeSuppressed' => 'no'], $detailColumns, [
@@ -332,5 +360,64 @@ itemStatusFixtureAssertReport($pdo, $missingLostReport, ['college' => '__all__',
     $detailByHrid['it000003'], $detailByHrid['it000004'], $detailByHrid['it000005'], $detailByHrid['it000006'],
     $detailByHrid['it000007'], $detailByHrid['it000008'], $detailByHrid['it000025'],
 ]);
+
+$pdo->exec("UPDATE inventory.item__t SET status__name = 'Missing', status__date = '2026-01-16 17:00:00+00'::timestamptz WHERE hrid = 'it000026'");
+$danglingCampusRow = ['BC-026', 'Fixture title 26', 'QA 026', NULL, 'Neilson Library', 'Dangling Campus Location', 'Missing', '2026-01-16', 'Book', 'it000026'];
+$danglingCampusInputs = [
+    'college' => '__all__', 'library' => '', 'statusGroup' => 'missing',
+    'statusDateFrom' => '2026-01-16', 'statusDateTo' => '2026-01-16', 'includeSuppressed' => 'no',
+];
+itemStatusFixtureAssertReport($pdo, $missingLostReport, $danglingCampusInputs, $detailColumns, [$danglingCampusRow]);
+itemStatusFixtureAssertReport(
+    $pdo,
+    $missingLostReport,
+    array_merge($danglingCampusInputs, ['college' => $collegeStale]),
+    $detailColumns,
+    []
+);
+
+$pdo->exec("UPDATE inventory.item__t SET effective_shelving_order = CASE hrid
+    WHEN 'it000003' THEN 'z'
+    WHEN 'it000004' THEN 'a'
+    WHEN 'it000005' THEN 'b'
+    WHEN 'it000006' THEN 'b'
+    WHEN 'it000007' THEN NULL
+    WHEN 'it000008' THEN 'y'
+    ELSE effective_shelving_order
+  END
+  WHERE hrid IN ('it000003', 'it000004', 'it000005', 'it000006', 'it000007', 'it000008')");
+$orderedDetailRows = [
+    $detailByHrid['it000004'], $detailByHrid['it000005'], $detailByHrid['it000006'],
+    $detailByHrid['it000008'], $detailByHrid['it000003'], $detailByHrid['it000007'], $detailByHrid['it000025'],
+];
+itemStatusFixtureAssertReport($pdo, $missingLostReport, $smithDetailInputs, $detailColumns, $orderedDetailRows);
+$orderedDetailSql = preg_replace('/LIMIT 10000$/', 'LIMIT 3', $missingLostDefinition['sql_template']);
+itemStatusFixtureAssertReport($pdo, $missingLostReport, $smithDetailInputs, $detailColumns, array_slice($orderedDetailRows, 0, 3), $orderedDetailSql);
+
+$insertWeightedStatus = $pdo->prepare('INSERT INTO inventory.item__t (id, effective_location_id, status__name, discovery_suppress) VALUES (CAST(:id AS uuid), CAST(:location AS uuid), :status, false)');
+$weightedItemNumber = 1000;
+foreach (array_slice($statusNames, 0, count($statusNames) - 1) as $statusIndex => $statusName) {
+    for ($copy = 0; $copy < $statusIndex; $copy++) {
+        $insertWeightedStatus->execute([
+            ':id' => '70000000-0000-4000-8000-' . str_pad((string)$weightedItemNumber, 12, '0', STR_PAD_LEFT),
+            ':location' => '30000000-0000-4000-8000-000000000001',
+            ':status' => $statusName,
+        ]);
+        $weightedItemNumber++;
+    }
+}
+$distinctNamedStatusCounts = [];
+for ($count = 1; $count <= 21; $count++) {
+    $distinctNamedStatusCounts[] = (string)$count;
+}
+$distinctPivotRows = array_slice($pivotRows, 1, 4);
+$distinctPivotRows[0] = array_merge(['Smith College', 'Neilson Library'], $distinctNamedStatusCounts, ['0', '231']);
+itemStatusFixtureAssertReport(
+    $pdo,
+    $itemStatusReport,
+    ['college' => $collegeSmith, 'includeSuppressed' => 'no'],
+    $itemStatusColumns,
+    $distinctPivotRows
+);
 
 fwrite(STDOUT, "PASS: RPT-046 synthetic PostgreSQL exact rows, status pivot, filters, Eastern dates, options and export cap\n");

@@ -10,44 +10,52 @@ SELECT
   'WITH params AS (
   SELECT CAST(:college AS text) AS college_id,
          CAST(:includeSuppressed AS text) AS include_suppressed
+),
+counts AS (
+  SELECT item.effective_location_id AS location_id,
+         item.status__name AS status_name,
+         COUNT(*) AS n
+  FROM inventory.item__t AS item
+  CROSS JOIN params AS p
+  WHERE p.include_suppressed = ''yes'' OR item.discovery_suppress IS NOT TRUE
+  GROUP BY item.effective_location_id, item.status__name
 )
 SELECT COALESCE(MIN(campus.name), ''(none)'') AS "College",
        COALESCE(MIN(library.name), ''(none)'') AS "Library",
-       COUNT(*) FILTER (WHERE item.status__name = ''Available'') AS "Available",
-       COUNT(*) FILTER (WHERE item.status__name = ''Checked out'') AS "Checked out",
-       COUNT(*) FILTER (WHERE item.status__name = ''Missing'') AS "Missing",
-       COUNT(*) FILTER (WHERE item.status__name = ''Long missing'') AS "Long missing",
-       COUNT(*) FILTER (WHERE item.status__name = ''Aged to lost'') AS "Aged to lost",
-       COUNT(*) FILTER (WHERE item.status__name = ''Declared lost'') AS "Declared lost",
-       COUNT(*) FILTER (WHERE item.status__name = ''Lost and paid'') AS "Lost and paid",
-       COUNT(*) FILTER (WHERE item.status__name = ''Claimed returned'') AS "Claimed returned",
-       COUNT(*) FILTER (WHERE item.status__name = ''In process'') AS "In process",
-       COUNT(*) FILTER (WHERE item.status__name = ''In process (non-requestable)'') AS "In process (non-requestable)",
-       COUNT(*) FILTER (WHERE item.status__name = ''In transit'') AS "In transit",
-       COUNT(*) FILTER (WHERE item.status__name = ''Awaiting pickup'') AS "Awaiting pickup",
-       COUNT(*) FILTER (WHERE item.status__name = ''Awaiting delivery'') AS "Awaiting delivery",
-       COUNT(*) FILTER (WHERE item.status__name = ''Paged'') AS "Paged",
-       COUNT(*) FILTER (WHERE item.status__name = ''On order'') AS "On order",
-       COUNT(*) FILTER (WHERE item.status__name = ''Order closed'') AS "Order closed",
-       COUNT(*) FILTER (WHERE item.status__name = ''Restricted'') AS "Restricted",
-       COUNT(*) FILTER (WHERE item.status__name = ''Unavailable'') AS "Unavailable",
-       COUNT(*) FILTER (WHERE item.status__name = ''Unknown'') AS "Unknown",
-       COUNT(*) FILTER (WHERE item.status__name = ''Withdrawn'') AS "Withdrawn",
-       COUNT(*) FILTER (WHERE item.status__name = ''Intellectual item'') AS "Intellectual item",
-       COUNT(*) FILTER (WHERE item.status__name IS NULL OR item.status__name NOT IN (
+       COALESCE(SUM(c.n) FILTER (WHERE c.status_name = ''Available''), 0) AS "Available",
+       COALESCE(SUM(c.n) FILTER (WHERE c.status_name = ''Checked out''), 0) AS "Checked out",
+       COALESCE(SUM(c.n) FILTER (WHERE c.status_name = ''Missing''), 0) AS "Missing",
+       COALESCE(SUM(c.n) FILTER (WHERE c.status_name = ''Long missing''), 0) AS "Long missing",
+       COALESCE(SUM(c.n) FILTER (WHERE c.status_name = ''Aged to lost''), 0) AS "Aged to lost",
+       COALESCE(SUM(c.n) FILTER (WHERE c.status_name = ''Declared lost''), 0) AS "Declared lost",
+       COALESCE(SUM(c.n) FILTER (WHERE c.status_name = ''Lost and paid''), 0) AS "Lost and paid",
+       COALESCE(SUM(c.n) FILTER (WHERE c.status_name = ''Claimed returned''), 0) AS "Claimed returned",
+       COALESCE(SUM(c.n) FILTER (WHERE c.status_name = ''In process''), 0) AS "In process",
+       COALESCE(SUM(c.n) FILTER (WHERE c.status_name = ''In process (non-requestable)''), 0) AS "In process (non-requestable)",
+       COALESCE(SUM(c.n) FILTER (WHERE c.status_name = ''In transit''), 0) AS "In transit",
+       COALESCE(SUM(c.n) FILTER (WHERE c.status_name = ''Awaiting pickup''), 0) AS "Awaiting pickup",
+       COALESCE(SUM(c.n) FILTER (WHERE c.status_name = ''Awaiting delivery''), 0) AS "Awaiting delivery",
+       COALESCE(SUM(c.n) FILTER (WHERE c.status_name = ''Paged''), 0) AS "Paged",
+       COALESCE(SUM(c.n) FILTER (WHERE c.status_name = ''On order''), 0) AS "On order",
+       COALESCE(SUM(c.n) FILTER (WHERE c.status_name = ''Order closed''), 0) AS "Order closed",
+       COALESCE(SUM(c.n) FILTER (WHERE c.status_name = ''Restricted''), 0) AS "Restricted",
+       COALESCE(SUM(c.n) FILTER (WHERE c.status_name = ''Unavailable''), 0) AS "Unavailable",
+       COALESCE(SUM(c.n) FILTER (WHERE c.status_name = ''Unknown''), 0) AS "Unknown",
+       COALESCE(SUM(c.n) FILTER (WHERE c.status_name = ''Withdrawn''), 0) AS "Withdrawn",
+       COALESCE(SUM(c.n) FILTER (WHERE c.status_name = ''Intellectual item''), 0) AS "Intellectual item",
+       COALESCE(SUM(c.n) FILTER (WHERE c.status_name IS NULL OR c.status_name NOT IN (
          ''Available'', ''Checked out'', ''Missing'', ''Long missing'', ''Aged to lost'', ''Declared lost'',
          ''Lost and paid'', ''Claimed returned'', ''In process'', ''In process (non-requestable)'',
          ''In transit'', ''Awaiting pickup'', ''Awaiting delivery'', ''Paged'', ''On order'', ''Order closed'',
          ''Restricted'', ''Unavailable'', ''Unknown'', ''Withdrawn'', ''Intellectual item''
-       )) AS "Other",
-       COUNT(*) AS "Total"
-FROM inventory.item__t AS item
+       )), 0) AS "Other",
+       SUM(c.n) AS "Total"
+FROM counts AS c
 CROSS JOIN params AS p
-LEFT JOIN inventory.location__t AS location ON location.id = item.effective_location_id
+LEFT JOIN inventory.location__t AS location ON location.id = c.location_id
 LEFT JOIN inventory.loclibrary__t AS library ON library.id = location.library_id
 LEFT JOIN inventory.loccampus__t AS campus ON campus.id = location.campus_id
 WHERE (p.college_id = ''__all__'' OR campus.id::text = p.college_id)
-  AND (p.include_suppressed = ''yes'' OR item.discovery_suppress IS NOT TRUE)
 GROUP BY location.campus_id, location.library_id
 ORDER BY MIN(campus.name) NULLS LAST, MIN(library.name) NULLS LAST,
          location.campus_id, location.library_id
@@ -67,7 +75,7 @@ SELECT
   'missing-and-lost-items',
   'Missing and Lost Items',
   'Lists missing, lost, and claimed returned items with optional library and status-date filters.',
-  'Choose a college before running the report. Status groups include Missing and Long missing; Aged to lost, Declared lost, and Lost and paid; or Claimed returned. Status date bounds are inclusive calendar days in America/New_York. An item with no status date appears when neither bound is set and is excluded when either bound is set. Suppression applies at the item level. Exclude suppressed items keeps discovery_suppress false and NULL; include shows all items. The table and CSV are capped at 10000 rows.',
+  'Choose a college before running the report. Status groups include Missing and Long missing; Aged to lost, Declared lost, and Lost and paid; or Claimed returned. Status date bounds are inclusive calendar days in America/New_York. An item with no status date appears when neither bound is set and is excluded when either bound is set. Suppression applies at the item level. Exclude suppressed items keeps discovery_suppress false and NULL; include shows all items. A large selection shows only its first 10000 items in library, location, and shelf order; narrow it by choosing a Library or status dates. The table and CSV are capped at 10000 rows.',
   'inventory',
   'WITH params AS (
   SELECT CAST(:college AS text) AS college_id,
