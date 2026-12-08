@@ -120,7 +120,11 @@ rpt044Assert(strpos($migrationStatements[0], 'LOCATE(') !== false && strpos($mig
 rpt044Assert(strpos($migrationStatements[1], 'JSON_SEARCH(') !== false && strpos($migrationStatements[1], 'JSON_UNQUOTE(') !== false && strpos($migrationStatements[1], 'JSON_SET(') !== false, 'The campusName option path is found, decoded and set through JSON functions.');
 rpt044Assert(strpos($migrationStatements[1], "JSON_SEARCH(LOWER(parameters), 'all', 'campusname'") !== false && strpos($migrationStatements[1], 'JSON_LENGTH(') !== false, 'The option update requires a unique engine-independent case-insensitive name match.');
 rpt044Assert(strpos($migrationStatements[1], "JSON_SEARCH(parameters, 'one', 'campusName'") !== false, 'The option update finds the exact case-sensitive campusName path.');
-rpt044Assert(strpos($migrationStatements[1], "REGEXP '^[$][[][0-9]+[]][.]name$'") !== false, 'The option update accepts only the exact top-level name path shape.');
+$campusNamePath = "JSON_UNQUOTE(JSON_SEARCH(parameters, 'one', 'campusName', NULL, '$[*].name'))";
+rpt044Assert(strpos($migrationStatements[1], $campusNamePath . ' = CONCAT(') !== false
+    && strpos($migrationStatements[1], 'SUBSTRING_INDEX(' . $campusNamePath . ", ']', 1)") !== false
+    && strpos($migrationStatements[1], "'].name'") !== false, 'The option update accepts only the exact top-level name path shape.');
+rpt044Assert(strpos($migration, 'REGEXP') === false, 'The option update does not depend on engine-specific regular expressions.');
 rpt044Assert(strpos($migrationStatements[1], 'BINARY JSON_EXTRACT') !== false && strpos($migrationStatements[1], 'JSON_QUOTE(JSON_UNQUOTE(') !== false, 'The option update skips lossy JSON decode/re-encode round trips.');
 foreach ($migrationStatements as $statement) {
     rpt044Assert(strpos($statement, "WHERE slug = 'item-count-by-material-and-campus'") !== false, 'Each update selects report 10 by slug.');
@@ -267,15 +271,19 @@ rpt044Assert(!in_array('076_item_count_campus_table.sql', array_column($ordinary
 rpt044Assert(($ordinaryOwnerResult['dryRun'] ?? true) === false, 'The ordinary-ledger stale run continues successfully.');
 rpt044Assert(count($ordinaryOwnerResult['warnings'] ?? []) === 1 && strpos($ordinaryOwnerResult['warnings'][0], 'sql_template') !== false && strpos($ordinaryOwnerResult['warnings'][0], 'owner repair needed') !== false, 'The ordinary-ledger run returns a warning when owner-edited SQL remains stale.');
 
-$arrayNameOptions = [['name' => ['campusName'], 'options_sql' => $oldOptions]];
-$arrayNameReport = [
-    'slug' => 'item-count-by-material-and-campus', 'sql_template' => rpt044ExpectedSql(),
-    'parameters' => json_encode($arrayNameOptions),
-];
-list($arrayNameDb, $arrayNameResult) = rpt044Run($arrayNameReport, $ordinaryLedger);
-rpt044Assert($arrayNameDb->report === $arrayNameReport, 'The array-valued name case leaves the report row unchanged.');
-rpt044Assert(count($arrayNameResult['warnings'] ?? []) === 1 && strpos($arrayNameResult['warnings'][0], 'campusName.options_sql') !== false, 'The array-valued name case returns an owner repair warning.');
-rpt044Assert(!in_array('076_item_count_campus_table.sql', array_column($arrayNameDb->ledger, 'filename'), true), 'The array-valued name case does not ledger 076.');
+foreach ([
+    'array-valued' => ['campusName'],
+    'object-valued' => ['variant' => 'campusName'],
+] as $nameShape => $name) {
+    $nestedNameReport = [
+        'slug' => 'item-count-by-material-and-campus', 'sql_template' => rpt044ExpectedSql(),
+        'parameters' => json_encode([['name' => $name, 'options_sql' => $oldOptions]]),
+    ];
+    list($nestedNameDb, $nestedNameResult) = rpt044Run($nestedNameReport, $ordinaryLedger);
+    rpt044Assert($nestedNameDb->report === $nestedNameReport, "The {$nameShape} name case leaves the report row unchanged.");
+    rpt044Assert(count($nestedNameResult['warnings'] ?? []) === 1 && strpos($nestedNameResult['warnings'][0], 'campusName.options_sql') !== false, "The {$nameShape} name case returns an owner repair warning.");
+    rpt044Assert(!in_array('076_item_count_campus_table.sql', array_column($nestedNameDb->ledger, 'filename'), true), "The {$nameShape} name case does not ledger 076.");
+}
 
 $nonStringOptions = [
     'slug' => 'item-count-by-material-and-campus', 'sql_template' => rpt044ExpectedSql(true),

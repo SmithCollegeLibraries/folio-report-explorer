@@ -21,7 +21,10 @@ SET parameters = JSON_SET(
 WHERE slug = 'item-count-by-material-and-campus'
   AND JSON_LENGTH(JSON_SEARCH(LOWER(parameters), 'all', 'campusname', NULL, '$[*].name')) = 1
   AND JSON_SEARCH(parameters, 'one', 'campusName', NULL, '$[*].name') IS NOT NULL
-  AND JSON_UNQUOTE(JSON_SEARCH(parameters, 'one', 'campusName', NULL, '$[*].name')) REGEXP '^[$][[][0-9]+[]][.]name$'
+  AND JSON_UNQUOTE(JSON_SEARCH(parameters, 'one', 'campusName', NULL, '$[*].name')) = CONCAT(
+      SUBSTRING_INDEX(JSON_UNQUOTE(JSON_SEARCH(parameters, 'one', 'campusName', NULL, '$[*].name')), ']', 1),
+      '].name'
+  )
   AND BINARY JSON_UNQUOTE(JSON_EXTRACT(
       parameters,
       JSON_UNQUOTE(JSON_SEARCH(parameters, 'one', 'campusName', NULL, '$[*].name'))

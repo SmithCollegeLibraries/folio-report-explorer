@@ -55,7 +55,8 @@ final class ItemCountCampusMigrationRecognitionService
         foreach ($parameters as $parameter) {
             $name = is_object($parameter) ? ($parameter->name ?? null) : null;
             $campusName = $name === 'campusName'
-                || (is_array($name) && in_array('campusName', $name, true));
+                || (is_array($name) && in_array('campusName', $name, true))
+                || (is_object($name) && in_array('campusName', get_object_vars($name), true));
             $optionsSql = is_object($parameter) ? ($parameter->options_sql ?? null) : null;
             if ($campusName && is_string($optionsSql) && strpos($optionsSql, 'loc-campus__t') !== false) {
                 $fields[] = 'campusName.options_sql';
