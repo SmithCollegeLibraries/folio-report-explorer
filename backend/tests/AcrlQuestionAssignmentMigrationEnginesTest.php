@@ -1,11 +1,13 @@
 <?php
 
+// Opt-in checks run against disposable MySQL 8.0.x or MariaDB 10.3.39 databases.
+// Set ACRL_MIGRATION_TEST_ADMIN_DSN/USER/PASSWORD and ACRL_MIGRATION_TEST_ALLOW_SCHEMA_CREATE=1.
 $adminDsn = getenv('ACRL_MIGRATION_TEST_ADMIN_DSN');
 $adminUser = getenv('ACRL_MIGRATION_TEST_ADMIN_USER');
 $adminPassword = getenv('ACRL_MIGRATION_TEST_ADMIN_PASSWORD');
 $allowSchemaCreate = getenv('ACRL_MIGRATION_TEST_ALLOW_SCHEMA_CREATE');
 if ($adminDsn === false && $adminUser === false && $adminPassword === false) {
-    echo "SKIP: ACRL migration engine tests need an explicitly configured throwaway MySQL/MariaDB endpoint.\n";
+    echo "SKIP: set ACRL_MIGRATION_TEST_ADMIN_DSN/USER/PASSWORD and ACRL_MIGRATION_TEST_ALLOW_SCHEMA_CREATE=1 for disposable MySQL 8.0.x or MariaDB 10.3.39 scenarios.\n";
     exit(0);
 }
 if ($adminDsn === false || $adminUser === false || $allowSchemaCreate !== '1') {
@@ -53,11 +55,11 @@ $migrationDir = __DIR__ . '/../../mysql/migrations';
 $temporaryMigrationDir = sys_get_temp_dir() . '/acrl029-migrations-' . bin2hex(random_bytes(8));
 $allMigrationFiles = array_map('basename', glob(rtrim($migrationDir, '/') . '/*.sql') ?: []);
 sort($allMigrationFiles, SORT_STRING);
-$migrationFilesExcept066And067And073And074And075And077 = array_values(array_filter($allMigrationFiles, function ($filename) {
-    return !in_array($filename, ['066_acrl_question_assignments.sql', '067_acrl_invites.sql', '073_acrl_institutions.sql', '074_acrl_institution_members.sql', '075_weeding.sql', '077_collection_size_report.sql'], true);
+$migrationFilesExcept066And067And073And074And075And077And078 = array_values(array_filter($allMigrationFiles, function ($filename) {
+    return !in_array($filename, ['066_acrl_question_assignments.sql', '067_acrl_invites.sql', '073_acrl_institutions.sql', '074_acrl_institution_members.sql', '075_weeding.sql', '077_collection_size_report.sql', '078_item_status_reports.sql'], true);
 }));
-$migrationFilesExcept073And074And075And077 = array_values(array_filter($allMigrationFiles, function ($filename) {
-    return !in_array($filename, ['073_acrl_institutions.sql', '074_acrl_institution_members.sql', '075_weeding.sql', '077_collection_size_report.sql'], true);
+$migrationFilesExcept073And074And075And077And078 = array_values(array_filter($allMigrationFiles, function ($filename) {
+    return !in_array($filename, ['073_acrl_institutions.sql', '074_acrl_institution_members.sql', '075_weeding.sql', '077_collection_size_report.sql', '078_item_status_reports.sql'], true);
 }));
 
 function acrlMigrationEngineCheck($condition, string $message): void
@@ -330,7 +332,7 @@ try {
         acrlMigrationEngineCheck(!in_array('067_acrl_invites.sql', $dryRunA['baselined'], true) && !in_array('074_acrl_institution_members.sql', $dryRunA['baselined'], true), 'Scenario (a) must not baseline missing 067 or 074.');
         $dryBaselinedA = $dryRunA['baselined'];
         sort($dryBaselinedA, SORT_STRING);
-        acrlMigrationEngineSame($migrationFilesExcept066And067And073And074And075And077, $dryBaselinedA, 'Scenario (a) dry run must baseline every existing migration other than the missing 066, 067, 073, 074, 075, and 077.');
+        acrlMigrationEngineSame($migrationFilesExcept066And067And073And074And075And077And078, $dryBaselinedA, 'Scenario (a) dry run must baseline every existing migration other than the missing 066, 067, 073, 074, 075, 077, and 078.');
         $resultA = MigrationService::run($appDbA, $migrationDir, false);
         acrlMigrationEngineCheck(in_array('066_acrl_question_assignments.sql', $resultA['applied'], true), 'Scenario (a) must execute and record missing 066.');
         acrlMigrationEngineCheck(in_array('067_acrl_invites.sql', $resultA['applied'], true), 'Scenario (a) must execute and record missing 067.');
@@ -338,10 +340,10 @@ try {
         acrlMigrationEngineCheck(acrlMigrationEngineApplied($appDbA, '067_acrl_invites.sql'), 'Scenario (a) must re-recognize both 067 tables, columns, defaults, and target uniqueness after executing the migration.');
         $appliedA = $resultA['applied'];
         sort($appliedA, SORT_STRING);
-        acrlMigrationEngineSame(['066_acrl_question_assignments.sql', '067_acrl_invites.sql', '073_acrl_institutions.sql', '074_acrl_institution_members.sql', '075_weeding.sql', '077_collection_size_report.sql'], $appliedA, 'Scenario (a) must execute only missing 066, 067, 073, 074, 075, and 077 instead of replaying any previously applied migration.');
+        acrlMigrationEngineSame(['066_acrl_question_assignments.sql', '067_acrl_invites.sql', '073_acrl_institutions.sql', '074_acrl_institution_members.sql', '075_weeding.sql', '077_collection_size_report.sql', '078_item_status_reports.sql'], $appliedA, 'Scenario (a) must execute only missing 066, 067, 073, 074, 075, 077, and 078 instead of replaying any previously applied migration.');
         $baselinedA = $resultA['baselined'];
         sort($baselinedA, SORT_STRING);
-        acrlMigrationEngineSame($migrationFilesExcept066And067And073And074And075And077, $baselinedA, 'Scenario (a) must baseline every previously applied migration except the missing 066, 067, 073, 074, 075, and 077.');
+        acrlMigrationEngineSame($migrationFilesExcept066And067And073And074And075And077And078, $baselinedA, 'Scenario (a) must baseline every previously applied migration except the missing 066, 067, 073, 074, 075, 077, and 078.');
         $questionCountA = (int)$appDbA->createCommand("SELECT COUNT(*) FROM acrl_questions WHERE survey_year = 2025 AND sheet = 'survey' AND question_id = '60' AND part = 'A'")->queryScalar();
         acrlMigrationEngineSame(0, $questionCountA, 'Scenario (a) must keep the deliberately deleted seed question deleted.');
     } catch (Throwable $error) {
@@ -371,8 +373,8 @@ try {
         acrlMigrationEngineCheck(in_array('073_acrl_institutions.sql', $resultB['applied'], true), 'Scenario (b) must apply missing 073.');
         $baselinedB = $resultB['baselined'];
         sort($baselinedB, SORT_STRING);
-        acrlMigrationEngineSame($migrationFilesExcept073And074And075And077, $baselinedB, 'Scenario (b) must baseline every migration except incomplete 073, missing 074 and 075, and missing 077 when legacy ACRL schemas are present.');
-        acrlMigrationEngineSame(['073_acrl_institutions.sql', '074_acrl_institution_members.sql', '075_weeding.sql', '077_collection_size_report.sql'], $resultB['applied'], 'Scenario (b) must apply the missing institution, membership, Weeding, and collection-size migrations.');
+        acrlMigrationEngineSame($migrationFilesExcept073And074And075And077And078, $baselinedB, 'Scenario (b) must baseline every migration except incomplete 073, missing 074 and 075, and missing 077 and 078 when legacy ACRL schemas are present.');
+        acrlMigrationEngineSame(['073_acrl_institutions.sql', '074_acrl_institution_members.sql', '075_weeding.sql', '077_collection_size_report.sql', '078_item_status_reports.sql'], $resultB['applied'], 'Scenario (b) must apply the missing institution, membership, Weeding, collection-size, and item-status migrations.');
         $questionCountB = (int)$appDbB->createCommand("SELECT COUNT(*) FROM acrl_questions WHERE survey_year = 2025 AND sheet = 'survey' AND question_id = '60' AND part = 'A'")->queryScalar();
         acrlMigrationEngineSame(0, $questionCountB, 'Scenario (b) must keep the deleted seed question deleted.');
 
@@ -413,7 +415,7 @@ try {
         $appDbD = acrlMigrationEngineConnection($dsnD, $runtimeUser, $runtimePassword);
         acrlMigrationEngineCheck(acrlMigrationEngineApplied($appDbD, '067_acrl_invites.sql'), 'Scenario (d) must recognize complete 067 independently of missing 066.');
         $resultD = MigrationService::run($appDbD, $migrationDir, false);
-        acrlMigrationEngineSame(['066_acrl_question_assignments.sql', '073_acrl_institutions.sql', '074_acrl_institution_members.sql', '075_weeding.sql', '077_collection_size_report.sql'], $resultD['applied'], 'Scenario (d) must apply missing 066, 073, 074, 075, and 077 while keeping complete legacy 067 baselined.');
+        acrlMigrationEngineSame(['066_acrl_question_assignments.sql', '073_acrl_institutions.sql', '074_acrl_institution_members.sql', '075_weeding.sql', '077_collection_size_report.sql', '078_item_status_reports.sql'], $resultD['applied'], 'Scenario (d) must apply missing 066, 073, 074, 075, 077, and 078 while keeping complete legacy 067 baselined.');
         acrlMigrationEngineCheck(in_array('067_acrl_invites.sql', $resultD['baselined'], true), 'Scenario (d) must baseline complete 067 in the empty-ledger path.');
         $appliedD = (int)$appDbD->createCommand("SELECT COUNT(*) FROM schema_migrations WHERE filename = '067_acrl_invites.sql'")->queryScalar();
         acrlMigrationEngineSame(1, $appliedD, 'Scenario (d) must record exactly one baseline ledger row for 067.');
@@ -481,7 +483,7 @@ try {
         list($adminDbC, $dsnC) = acrlMigrationEnginePrepareCurrentSchema($admin, $adminDsn, $adminUser, $adminPassword === false ? '' : $adminPassword, $scenarioC, $migrationDir, $temporaryMigrationDir, $createdDatabases, $runtimeUser, $runtimePassword);
         $appDbC = acrlMigrationEngineConnection($dsnC, $runtimeUser, $runtimePassword);
         $firstRunC = MigrationService::run($appDbC, $migrationDir, false);
-        acrlMigrationEngineSame(['066_acrl_question_assignments.sql', '067_acrl_invites.sql', '073_acrl_institutions.sql', '074_acrl_institution_members.sql', '075_weeding.sql', '077_collection_size_report.sql'], $firstRunC['applied'], 'Scenario (c) must run 066, 067, 073, 074, 075, and 077 once after a normal ledger through 065.');
+        acrlMigrationEngineSame(['066_acrl_question_assignments.sql', '067_acrl_invites.sql', '073_acrl_institutions.sql', '074_acrl_institution_members.sql', '075_weeding.sql', '077_collection_size_report.sql', '078_item_status_reports.sql'], $firstRunC['applied'], 'Scenario (c) must run 066, 067, 073, 074, 075, 077, and 078 once after a normal ledger through 065.');
         acrlMigrationEngineCheck(acrlMigrationEngineApplied($appDbC, '067_acrl_invites.sql'), 'Scenario (c) must re-recognize complete 067 after applying it on the normal-ledger path.');
         acrlMigrationEngineCheck(acrlMigrationEngineApplied($appDbC, '073_acrl_institutions.sql') && acrlMigrationEngineApplied($appDbC, '074_acrl_institution_members.sql'), 'Scenario (c) must recognize 073 and 074 after applying them following 067.');
         $secondRunC = MigrationService::run($appDbC, $migrationDir, false);
@@ -642,7 +644,7 @@ try {
         acrlMigrationEngineCheck(acrlMigrationEngineApplied($appDbJ, '066_acrl_question_assignments.sql'), 'Scenario (j) 066 must recognize the first partial 073 column.');
         acrlMigrationEngineCheck(acrlMigrationEngineApplied($appDbJ, '067_acrl_invites.sql'), 'Scenario (j) 067 must recognize the first partial 073 column.');
         $resumedJ = MigrationService::run($appDbJ, $migrationDir, false);
-        acrlMigrationEngineSame(['073_acrl_institutions.sql', '074_acrl_institution_members.sql', '075_weeding.sql', '077_collection_size_report.sql'], $resumedJ['applied'], 'Scenario (j) empty-ledger full-directory run resumes partial 073, applies new 074, 075, and 077, and applies no earlier migration.');
+        acrlMigrationEngineSame(['073_acrl_institutions.sql', '074_acrl_institution_members.sql', '075_weeding.sql', '077_collection_size_report.sql', '078_item_status_reports.sql'], $resumedJ['applied'], 'Scenario (j) empty-ledger full-directory run resumes partial 073, applies new 074, 075, 077, and 078, and applies no earlier migration.');
         acrlMigrationEngineCheck(acrlMigrationEngineApplied($appDbJ, '073_acrl_institutions.sql') && acrlMigrationEngineApplied($appDbJ, '074_acrl_institution_members.sql'), 'Scenario (j) must recognize 073 and 074 after empty-ledger recovery.');
     } catch (Throwable $error) {
         acrlMigrationEngineCheck(false, 'Scenario (j) partial-073 empty-ledger recovery failed: ' . get_class($error) . ': ' . $error->getMessage());

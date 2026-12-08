@@ -4,7 +4,7 @@ defined('YII_ENV') or define('YII_ENV', 'test');
 defined('YII_DEBUG') or define('YII_DEBUG', true);
 error_reporting(E_ALL & ~E_DEPRECATED & ~E_USER_DEPRECATED);
 
-// Optional engine checks use INVENTORY_REPORT_TEST_MYSQL_ADMIN_DSN/USER/PASSWORD or
+// Optional MySQL 8.0.x and MariaDB 10.3.39 checks use INVENTORY_REPORT_TEST_MYSQL_ADMIN_DSN/USER/PASSWORD or
 // INVENTORY_REPORT_TEST_MARIADB_ADMIN_DSN/USER/PASSWORD and INVENTORY_REPORT_TEST_ALLOW_SCHEMA_CREATE=1.
 // If those engine variables are absent, the offline checks run and each engine prints SKIP.
 require_once __DIR__ . '/../vendor/autoload.php';
@@ -32,21 +32,6 @@ function inventoryReportAssertSame($expected, $actual, string $message): void
     inventoryReportAssert($expected === $actual, $message
         . "\nExpected: " . var_export($expected, true)
         . "\nActual: " . var_export($actual, true));
-}
-
-function inventoryReportNormalizeJsonValue($value)
-{
-    if (!is_array($value)) {
-        return $value;
-    }
-    foreach ($value as $key => $nested) {
-        $value[$key] = inventoryReportNormalizeJsonValue($nested);
-    }
-    $isList = $value === [] || array_keys($value) === range(0, count($value) - 1);
-    if (!$isList) {
-        ksort($value);
-    }
-    return $value;
 }
 
 $jsonOrderLeft = json_decode('{"name":"collection-size","nested":{"a":1,"b":2},"list":[{"x":"first","y":"one"},{"x":"second","y":"two"}]}', true);
@@ -243,6 +228,164 @@ try {
     \Yii::$app = $previousApp;
 }
 
+$migration078Path = __DIR__ . '/../../mysql/migrations/078_item_status_reports.sql';
+$migration078 = file_get_contents($migration078Path);
+inventoryReportAssert(is_string($migration078), 'Read migration 078.');
+$definitions078 = inventoryReportLoadDefinitions($migration078Path);
+inventoryReportAssertSame(
+    ['item-status-by-library', 'missing-and-lost-items'],
+    array_keys($definitions078),
+    'The multi-insert loader returns both RPT-046 definitions keyed by slug in migration order.'
+);
+$missingLostSql = $definitions078['missing-and-lost-items']['sql_template'];
+$itemStatusSql = $definitions078['item-status-by-library']['sql_template'];
+inventoryReportAssert(
+    preg_match("/p\\.status_group = 'all'\\s+AND item\\.status__name IN \\(\\s*'Missing', 'Long missing', 'Aged to lost', 'Declared lost', 'Lost and paid', 'Claimed returned'\\s*\\)/", $missingLostSql) === 1,
+    'The all status group is restricted to the exact union of missing, lost, and claimed statuses.'
+);
+inventoryReportAssert(
+    preg_match('/counts AS \(([\s\S]*?)\)\s*SELECT/', $itemStatusSql, $itemCountsCte) === 1
+        && strpos($itemCountsCte[1], 'FROM inventory.item__t AS item') !== false
+        && strpos($itemCountsCte[1], 'CROSS JOIN params AS p') !== false
+        && strpos($itemCountsCte[1], 'GROUP BY item.effective_location_id, item.status__name') !== false
+        && substr_count(strtoupper($itemCountsCte[1]), 'JOIN') === 1
+        && preg_match('/\\bJOIN\\s+(?!params\\b)/i', $itemCountsCte[1]) !== 1,
+    'The pivot pre-aggregates item statuses without lookup joins during the item scan.'
+);
+inventoryReportAssert(strpos($itemStatusSql, 'COALESCE(SUM(c.n) FILTER') !== false, 'The pivot rolls pre-aggregated status counts into each output column.');
+foreach ($definitions078 as $reportDefinition) {
+    inventoryReportAssertSame(
+        ['slug', 'name', 'description', 'help_text', 'category', 'sql_template', 'parameters', 'data_source', 'default_limit', 'is_active', 'created_by'],
+        array_keys($reportDefinition),
+        $reportDefinition['slug'] . ' has the complete migration definition columns.'
+    );
+    inventoryReportAssertSame('inventory', $reportDefinition['category'], $reportDefinition['slug'] . ' is in the inventory category.');
+    inventoryReportAssertSame('folio', $reportDefinition['data_source'], $reportDefinition['slug'] . ' runs against FOLIO.');
+    inventoryReportAssertSame(1, $reportDefinition['is_active'], $reportDefinition['slug'] . ' is active when installed.');
+    inventoryReportAssertSame('manual', $reportDefinition['created_by'], $reportDefinition['slug'] . ' is marked as manually created.');
+}
+inventoryReportAssertSame(2, count(app\services\MigrationService::splitSqlStatements($migration078)), 'Migration 078 has one independently guarded insert per report.');
+inventoryReportAssert(strpos($migration078, '\\') === false, 'Migration 078 uses no backslash string escapes.');
+$migration078Risks = new ReflectionMethod(app\services\MigrationService::class, 'nonIdempotentRiskReasons');
+if (PHP_VERSION_ID < 80100) {
+    $migration078Risks->setAccessible(true);
+}
+inventoryReportAssertSame([], $migration078Risks->invoke(null, $migration078), 'Migration 078 has no reported non-idempotent risks.');
+
+$duplicateMigrationPath = tempnam(sys_get_temp_dir(), 'rpt046-duplicate-');
+inventoryReportAssert(is_string($duplicateMigrationPath), 'Create a temporary duplicate-slug loader fixture.');
+try {
+    inventoryReportAssert(file_put_contents($duplicateMigrationPath, $migration078 . "\n" . $migration078) !== false, 'Write duplicate guarded inserts to the temporary loader fixture.');
+    $duplicateRejected = false;
+    try {
+        inventoryReportLoadDefinitions($duplicateMigrationPath);
+    } catch (RuntimeException $exception) {
+        $duplicateRejected = strpos($exception->getMessage(), 'repeats slug') !== false;
+    }
+    inventoryReportAssert($duplicateRejected, 'The multi-insert loader rejects duplicate slugs.');
+} finally {
+    unlink($duplicateMigrationPath);
+}
+
+$requiredApp = \Yii::$app;
+\Yii::$app = (object)['response' => (object)['statusCode' => 200]];
+try {
+    foreach ($definitions078 as $slug => $reportDefinition) {
+        $reportParameters = json_decode($reportDefinition['parameters'], true);
+        inventoryReportAssert(is_array($reportParameters), 'Decode select definitions for ' . $slug . '.');
+        foreach ($reportParameters as $parameter) {
+            if (($parameter['type'] ?? null) !== 'select') {
+                continue;
+            }
+            inventoryReportAssert(!empty($parameter['options_sql']), 'Every select in ' . $slug . ' defines options_sql: ' . $parameter['name']);
+            inventoryReportAssert(!isset($parameter['options']), 'Select choices in ' . $slug . ' do not use a static options array: ' . $parameter['name']);
+            app\services\LdpSqlPolicyService::validate($parameter['options_sql']);
+        }
+
+        $reportForPolicy = new Rpt045ReportTemplate();
+        $reportForPolicy->slug = $slug;
+        $reportForPolicy->sql_template = $reportDefinition['sql_template'];
+        $reportForPolicy->parameters = $reportDefinition['parameters'];
+        $reportForPolicy->default_limit = $reportDefinition['default_limit'];
+        $collegeParameter = null;
+        foreach ($reportParameters as $parameter) {
+            if ($parameter['name'] === 'college') {
+                $collegeParameter = $parameter;
+                break;
+            }
+        }
+        inventoryReportAssert(is_array($collegeParameter), $slug . ' defines College.');
+        inventoryReportAssertSame(true, $collegeParameter['required'] ?? false, $slug . ' requires a College selection.');
+        inventoryReportAssert(!array_key_exists('default', $collegeParameter), $slug . ' has no default College.');
+        $blankCollegeResult = app\services\ReportRunService::run($reportForPolicy, ['params' => ['college' => '']], 1, []);
+        inventoryReportAssertSame(400, \Yii::$app->response->statusCode, $slug . ' refuses a blank College with HTTP 400.');
+        inventoryReportAssertSame(['error' => 'Missing required parameters: College'], $blankCollegeResult, $slug . ' identifies blank College as required.');
+        \Yii::$app->response->statusCode = 200;
+
+        inventoryReportAssertSame(10000, $reportDefinition['default_limit'], $slug . ' has its explicit 10000-row cap.');
+        inventoryReportAssert(preg_match('/ORDER BY [\\s\\S]+\\nLIMIT 10000$/', $reportDefinition['sql_template']) === 1, $slug . ' ends with deterministic ordering and a numeric outer LIMIT.');
+
+        $omittedDefaults = $reportForPolicy->bindParams(['college' => '__all__']);
+        inventoryReportAssertSame('no', $omittedDefaults['params'][':includeSuppressed'], $slug . ' defaults omitted Include suppressed to no.');
+        if ($slug === 'missing-and-lost-items') {
+            inventoryReportAssertSame('all', $omittedDefaults['params'][':statusGroup'], 'An omitted Status group resolves to all.');
+        }
+
+        $sampleInputs = [];
+        foreach ($reportParameters as $parameter) {
+            if ($parameter['name'] === 'college') {
+                $sampleInputs[$parameter['name']] = '__all__';
+            } elseif (array_key_exists('default', $parameter)) {
+                $sampleInputs[$parameter['name']] = '';
+            } elseif (($parameter['type'] ?? null) === 'select') {
+                $sampleInputs[$parameter['name']] = '';
+            }
+        }
+        $boundReport = $reportForPolicy->bindParams($sampleInputs);
+        app\services\LdpSqlPolicyService::validate($boundReport['sql']);
+        $policyJob = new Rpt045QueryJob();
+        $policyJob->metadata = null;
+        $policyJob->sql_text = $boundReport['sql'];
+        $policyExportSql = $prepareExportSql->invoke($worker, $policyJob, 500000);
+        app\services\LdpSqlPolicyService::validate($policyExportSql);
+        inventoryReportAssertSame($boundReport['sql'], $policyExportSql, $slug . ' export keeps the report cap and deterministic order.');
+
+        foreach ($reportParameters as $parameter) {
+            if (!array_key_exists('default', $parameter)) {
+                continue;
+            }
+            inventoryReportAssertSame(
+                $parameter['default'],
+                $boundReport['params'][':' . $parameter['name']],
+                $slug . ' resolves the default for ' . $parameter['name'] . '.'
+            );
+        }
+
+        foreach ($reportParameters as $parameter) {
+            if (empty($parameter['required']) || array_key_exists('default', $parameter)) {
+                continue;
+            }
+            $requiredInputs = [];
+            foreach ($reportParameters as $requiredParameter) {
+                if (!empty($requiredParameter['required']) && array_key_exists('default', $requiredParameter)) {
+                    $requiredInputs[$requiredParameter['name']] = $requiredParameter['default'];
+                }
+            }
+            $requiredInputs[$parameter['name']] = '';
+            $missingRequired = app\services\ReportRunService::run($reportForPolicy, ['params' => $requiredInputs], 1, []);
+            inventoryReportAssertSame(400, \Yii::$app->response->statusCode, $slug . ' refuses a blank required select without a default.');
+            inventoryReportAssertSame(
+                ['error' => 'Missing required parameters: ' . $parameter['label']],
+                $missingRequired,
+                $slug . ' identifies the blank required select.'
+            );
+            \Yii::$app->response->statusCode = 200;
+        }
+    }
+} finally {
+    \Yii::$app = $requiredApp;
+}
+
 $currentReport = [
     'slug' => 'item-count-by-material-and-campus', 'sql_template' => rpt044ExpectedSql(),
     'parameters' => json_encode(rpt044ExpectedParameters('SELECT DISTINCT name AS value, name AS label FROM inventory.loccampus__t ORDER BY name')),
@@ -314,6 +457,90 @@ try {
     rmdir($migrationDirectory);
 }
 
+$expected078Slugs = ['item-status-by-library', 'missing-and-lost-items'];
+$complete078Reports = [
+    'item-status-by-library' => ['slug' => 'item-status-by-library'],
+    'missing-and-lost-items' => ['slug' => 'missing-and-lost-items'],
+];
+$complete078Db = new Rpt045MigrationDatabase($currentReport);
+$complete078Db->currentReports = $complete078Reports;
+inventoryReportAssertSame(true, app\services\InventoryReportMigrationRecognitionService::migrationAppearsApplied($complete078Db, '078_item_status_reports.sql'), '078 is recognized only when both mapped report slugs exist.');
+foreach ($expected078Slugs as $missingSlug) {
+    $incomplete078Db = new Rpt045MigrationDatabase($currentReport);
+    $incomplete078Db->currentReports = array_diff_key($complete078Reports, [$missingSlug => true]);
+    inventoryReportAssertSame(
+        false,
+        app\services\InventoryReportMigrationRecognitionService::migrationAppearsApplied($incomplete078Db, '078_item_status_reports.sql'),
+        '078 remains incomplete when ' . $missingSlug . ' is absent.'
+    );
+}
+
+$migration078Directory = inventoryReportTemporaryMigrationDirectory([$migration078Path]);
+try {
+    $complete078BaselineDb = new Rpt045MigrationDatabase($currentReport);
+    $complete078BaselineDb->currentReports = $complete078Reports;
+    $complete078Baseline = app\services\MigrationService::run($complete078BaselineDb, $migration078Directory, false);
+    inventoryReportAssertSame(['078_item_status_reports.sql'], $complete078Baseline['baselined'], 'An empty-ledger run baselines 078 when both report slugs exist.');
+    inventoryReportAssertSame([], $complete078BaselineDb->executed, 'A complete empty-ledger 078 baseline executes no inserts.');
+    inventoryReportAssertSame(['078_item_status_reports.sql'], array_column($complete078BaselineDb->ledger, 'filename'), 'The complete 078 baseline records one migration row.');
+
+    foreach ($expected078Slugs as $missingSlug) {
+        $siblingSlug = $missingSlug === 'item-status-by-library' ? 'missing-and-lost-items' : 'item-status-by-library';
+        $incomplete078Db = new Rpt045MigrationDatabase($currentReport);
+        $incomplete078Db->currentReports = [$siblingSlug => $complete078Reports[$siblingSlug]];
+        $incomplete078Run = app\services\MigrationService::run($incomplete078Db, $migration078Directory, false);
+        inventoryReportAssertSame(['078_item_status_reports.sql'], $incomplete078Run['applied'], 'An empty-ledger run applies 078 when only ' . $siblingSlug . ' exists.');
+        inventoryReportAssertSame(app\services\MigrationService::splitSqlStatements($migration078), $incomplete078Db->executed, 'The empty-ledger 078 run executes both guarded inserts when ' . $missingSlug . ' is missing.');
+        inventoryReportAssertSame(['078_item_status_reports.sql'], array_column($incomplete078Db->ledger, 'filename'), 'The incomplete empty-ledger 078 run records once.');
+    }
+
+    $ordinary078Db = new Rpt045MigrationDatabase($currentReport);
+    $ordinary078Db->currentReports = ['item-status-by-library' => $complete078Reports['item-status-by-library']];
+    $ordinary078Db->ledger = [['filename' => '000_previous.sql', 'checksum' => str_repeat('c', 64)]];
+    $ordinary078 = app\services\MigrationService::run($ordinary078Db, $migration078Directory, false);
+    inventoryReportAssertSame(['078_item_status_reports.sql'], $ordinary078['applied'], 'An ordinary-ledger run applies 078 when one mapped slug is missing.');
+    inventoryReportAssertSame(app\services\MigrationService::splitSqlStatements($migration078), $ordinary078Db->executed, 'The ordinary-ledger run executes both guarded inserts.');
+
+    $ordinaryReverse078Db = new Rpt045MigrationDatabase($currentReport);
+    $ordinaryReverse078Db->currentReports = ['missing-and-lost-items' => $complete078Reports['missing-and-lost-items']];
+    $ordinaryReverse078Db->ledger = [['filename' => '000_previous.sql', 'checksum' => str_repeat('f', 64)]];
+    $ordinaryReverse078 = app\services\MigrationService::run($ordinaryReverse078Db, $migration078Directory, false);
+    inventoryReportAssertSame(['078_item_status_reports.sql'], $ordinaryReverse078['applied'], 'An ordinary-ledger run applies 078 when only the detail report exists and the pivot is missing.');
+    inventoryReportAssertSame(app\services\MigrationService::splitSqlStatements($migration078), $ordinaryReverse078Db->executed, 'The ordinary-ledger reverse partial install executes both guarded inserts.');
+
+    $ordinaryComplete078Db = new Rpt045MigrationDatabase($currentReport);
+    $ordinaryComplete078Db->currentReports = $complete078Reports;
+    $ordinaryComplete078Db->ledger = [['filename' => '000_previous.sql', 'checksum' => str_repeat('d', 64)]];
+    $ordinaryComplete078 = app\services\MigrationService::run($ordinaryComplete078Db, $migration078Directory, false);
+    inventoryReportAssertSame(['078_item_status_reports.sql'], $ordinaryComplete078['baselined'], 'An ordinary-ledger run baselines a complete 078.');
+    inventoryReportAssertSame([], $ordinaryComplete078Db->executed, 'A complete ordinary-ledger 078 baseline executes no inserts.');
+
+    $recorded078Db = new Rpt045MigrationDatabase($currentReport);
+    $recorded078Db->ledger = [['filename' => '078_item_status_reports.sql', 'checksum' => hash_file('sha256', $migration078Path)]];
+    $recorded078 = app\services\MigrationService::run($recorded078Db, $migration078Directory, false);
+    inventoryReportAssertSame(['078_item_status_reports.sql'], $recorded078['skipped'], 'A recorded 078 remains skipped if a report is later deleted.');
+    inventoryReportAssertSame([], $recorded078Db->executed, 'A recorded 078 does not reinsert deleted reports.');
+
+    foreach ([[], [['filename' => '000_previous.sql', 'checksum' => str_repeat('e', 64)]]] as $existingLedger) {
+        $dry078Db = new Rpt045MigrationDatabase($currentReport);
+        $dry078Db->currentReports = ['item-status-by-library' => $complete078Reports['item-status-by-library']];
+        $dry078Db->ledger = $existingLedger;
+        $reportsBefore = $dry078Db->currentReports;
+        $ledgerBefore = $dry078Db->ledger;
+        $dry078 = app\services\MigrationService::run($dry078Db, $migration078Directory, true);
+        inventoryReportAssertSame(['078_item_status_reports.sql'], $dry078['applied'], 'A dry run with an existing ' . (empty($existingLedger) ? 'empty' : 'populated') . ' ledger reports incomplete 078 as to-apply.');
+        inventoryReportAssertSame([], $dry078Db->executed, 'A 078 dry run executes no report insert.');
+        inventoryReportAssertSame($reportsBefore, $dry078Db->currentReports, 'A 078 dry run leaves report rows unchanged.');
+        inventoryReportAssertSame($ledgerBefore, $dry078Db->ledger, 'A 078 dry run records no migration row.');
+        inventoryReportAssertSame([], $dry078Db->writes, 'A 078 dry run makes no mock database writes.');
+    }
+} finally {
+    foreach (glob($migration078Directory . '/*.sql') as $path) {
+        unlink($path);
+    }
+    rmdir($migration078Directory);
+}
+
 $legacyRecognition = new ReflectionMethod(app\services\MigrationService::class, 'migrationAppearsApplied');
 if (PHP_VERSION_ID < 80100) {
     $legacyRecognition->setAccessible(true);
@@ -360,7 +587,7 @@ try {
     rmdir($combinedMigrationDirectory);
 }
 
-echo "PASS: RPT-045 report definition, SQL policy, export cap and migration recognition\n";
+echo "PASS: RPT-045/046 report definitions, SQL policy, export cap and migration recognition\n";
 
 function inventoryReportEngineConnection(string $dsn, string $user, string $password): yii\db\Connection
 {
@@ -403,7 +630,7 @@ foreach ($engineConfigs as $label => $config) {
         }
     }
     if ($present === 0) {
-        fwrite(STDOUT, "SKIP: {$label} RPT-045 engine check needs {$environmentPrefix}_ADMIN_DSN/USER/PASSWORD and INVENTORY_REPORT_TEST_ALLOW_SCHEMA_CREATE=1.\n");
+        fwrite(STDOUT, "SKIP: {$label} RPT-045/046 engine checks need {$environmentPrefix}_ADMIN_DSN/USER/PASSWORD and INVENTORY_REPORT_TEST_ALLOW_SCHEMA_CREATE=1.\n");
     } elseif ($present !== 3) {
         fwrite(STDERR, "FAIL: {$label} has a partially configured disposable admin connection.\n");
         exit(1);
@@ -421,7 +648,7 @@ foreach ($configuredEngines as $label => $config) {
     $admin = null;
     $appDb = null;
     $schemaCreated = false;
-    $schema = 'rpt045_' . bin2hex(random_bytes(6));
+    $schema = 'rpt046_' . bin2hex(random_bytes(6));
     try {
         inventoryReportEngineAssert(preg_match('/(?:^|[;:])dbname=/i', (string)$config['dsn']) !== 1, $label . ' admin DSN must omit dbname.');
         $admin = inventoryReportEngineConnection((string)$config['dsn'], (string)$config['user'], (string)$config['password']);
@@ -475,6 +702,72 @@ foreach ($configuredEngines as $label => $config) {
         inventoryReportEngineAssert(is_array($insertedFirst) && $insertedFirst === $insertedSecond, $label . ' inserts the canonical report once and leaves its second-run row unchanged.');
         inventoryReportEngineAssert((int)$insertedFirst['default_limit'] === 10000 && (int)$insertedFirst['is_active'] === 1, $label . ' inserts the expected report cap and active state.');
         fwrite(STDOUT, "PASS: RPT-045 {$label} ({$version}) guarded insert and idempotence\n");
+
+        $editedStatusReport = [
+            'slug' => 'item-status-by-library', 'name' => 'Owner edited status title', 'description' => 'Edited status description',
+            'help_text' => 'Edited status help', 'category' => 'other', 'sql_template' => 'SELECT 456', 'parameters' => '[]',
+            'data_source' => 'folio', 'default_limit' => 19, 'is_active' => 0, 'created_by' => 'ai',
+            'created_at' => '2026-03-04 05:06:07', 'updated_at' => '2026-04-05 06:07:08',
+        ];
+        $appDb->createCommand()->insert('report_templates', $editedStatusReport)->execute();
+        $statusExistingBefore = $appDb->createCommand('SELECT * FROM report_templates WHERE slug = :slug', [':slug' => 'item-status-by-library'])->queryOne();
+        $migration078File = ['filename' => '078_item_status_reports.sql', 'path' => $migration078Path];
+        app\services\MigrationService::executeMigrationFile($appDb, $migration078File);
+        $statusExistingAfterFirst = $appDb->createCommand('SELECT * FROM report_templates WHERE slug = :slug', [':slug' => 'item-status-by-library'])->queryOne();
+        $missingLostInsertedFirst = $appDb->createCommand('SELECT * FROM report_templates WHERE slug = :slug', [':slug' => 'missing-and-lost-items'])->queryOne();
+        inventoryReportEngineAssert($statusExistingAfterFirst === $statusExistingBefore, $label . ' preserves the edited inactive 078 sibling and its updated_at.');
+        inventoryReportEngineAssert(is_array($missingLostInsertedFirst), $label . ' inserts only the missing 078 sibling.');
+        foreach (['name', 'description', 'help_text', 'sql_template'] as $field) {
+            inventoryReportEngineAssert($missingLostInsertedFirst[$field] === $definitions078['missing-and-lost-items'][$field], $label . ' stores the canonical 078 ' . $field . '.');
+        }
+        $stored078Parameters = is_string($missingLostInsertedFirst['parameters'])
+            ? json_decode($missingLostInsertedFirst['parameters'], true)
+            : $missingLostInsertedFirst['parameters'];
+        inventoryReportEngineAssert(
+            inventoryReportNormalizeJsonValue($stored078Parameters)
+                === inventoryReportNormalizeJsonValue(json_decode($definitions078['missing-and-lost-items']['parameters'], true)),
+            $label . ' stores the canonical decoded parameters for the inserted 078 sibling.'
+        );
+        app\services\MigrationService::executeMigrationFile($appDb, $migration078File);
+        $statusExistingAfterSecond = $appDb->createCommand('SELECT * FROM report_templates WHERE slug = :slug', [':slug' => 'item-status-by-library'])->queryOne();
+        $missingLostInsertedSecond = $appDb->createCommand('SELECT * FROM report_templates WHERE slug = :slug', [':slug' => 'missing-and-lost-items'])->queryOne();
+        inventoryReportEngineAssert($statusExistingAfterSecond === $statusExistingBefore, $label . ' leaves the existing 078 sibling unchanged on rerun.');
+        inventoryReportEngineAssert($missingLostInsertedSecond === $missingLostInsertedFirst, $label . ' leaves the newly inserted 078 sibling unchanged on rerun.');
+        inventoryReportEngineAssert(app\services\InventoryReportMigrationRecognitionService::migrationAppearsApplied($appDb, '078_item_status_reports.sql'), $label . ' recognizes both 078 slugs.');
+
+        $appDb->createCommand()->update('report_templates', [
+            'name' => 'Owner edited detail title', 'description' => 'Edited detail description',
+            'help_text' => 'Edited detail help', 'category' => 'other', 'sql_template' => 'SELECT 789',
+            'parameters' => '[]', 'data_source' => 'folio', 'default_limit' => 23,
+            'is_active' => 0, 'created_by' => 'ai', 'updated_at' => '2026-05-06 07:08:09',
+        ], ['slug' => 'missing-and-lost-items'])->execute();
+        $detailExistingBeforeReverse = $appDb->createCommand('SELECT * FROM report_templates WHERE slug = :slug', [':slug' => 'missing-and-lost-items'])->queryOne();
+        $appDb->createCommand('DELETE FROM report_templates WHERE slug = :slug', [':slug' => 'item-status-by-library'])->execute();
+        app\services\MigrationService::executeMigrationFile($appDb, $migration078File);
+        $pivotInsertedFirst = $appDb->createCommand('SELECT * FROM report_templates WHERE slug = :slug', [':slug' => 'item-status-by-library'])->queryOne();
+        $detailExistingAfterFirstReverse = $appDb->createCommand('SELECT * FROM report_templates WHERE slug = :slug', [':slug' => 'missing-and-lost-items'])->queryOne();
+        inventoryReportEngineAssert(is_array($pivotInsertedFirst), $label . ' inserts the missing pivot beside an edited detail report.');
+        foreach (['name', 'description', 'help_text', 'category', 'sql_template', 'data_source', 'created_by'] as $field) {
+            inventoryReportEngineAssert($pivotInsertedFirst[$field] === $definitions078['item-status-by-library'][$field], $label . ' inserts canonical pivot ' . $field . '.');
+        }
+        $storedPivotParameters = is_string($pivotInsertedFirst['parameters'])
+            ? json_decode($pivotInsertedFirst['parameters'], true)
+            : $pivotInsertedFirst['parameters'];
+        inventoryReportEngineAssert(
+            inventoryReportNormalizeJsonValue($storedPivotParameters)
+                === inventoryReportNormalizeJsonValue(json_decode($definitions078['item-status-by-library']['parameters'], true)),
+            $label . ' inserts canonical normalized pivot parameters.'
+        );
+        inventoryReportEngineAssert((int)$pivotInsertedFirst['default_limit'] === 10000 && (int)$pivotInsertedFirst['is_active'] === 1, $label . ' inserts the canonical pivot limit and active flag.');
+        inventoryReportEngineAssert($detailExistingAfterFirstReverse === $detailExistingBeforeReverse, $label . ' preserves the edited detail row and updated_at beside the missing pivot.');
+        inventoryReportEngineAssert($detailExistingAfterFirstReverse['updated_at'] === '2026-05-06 07:08:09', $label . ' leaves the reverse partial install detail updated_at unchanged.');
+
+        app\services\MigrationService::executeMigrationFile($appDb, $migration078File);
+        $pivotInsertedSecond = $appDb->createCommand('SELECT * FROM report_templates WHERE slug = :slug', [':slug' => 'item-status-by-library'])->queryOne();
+        $detailExistingAfterSecondReverse = $appDb->createCommand('SELECT * FROM report_templates WHERE slug = :slug', [':slug' => 'missing-and-lost-items'])->queryOne();
+        inventoryReportEngineAssert($pivotInsertedSecond === $pivotInsertedFirst, $label . ' leaves the newly inserted pivot unchanged on rerun.');
+        inventoryReportEngineAssert($detailExistingAfterSecondReverse === $detailExistingBeforeReverse, $label . ' still preserves the edited detail row and updated_at on rerun.');
+        fwrite(STDOUT, "PASS: RPT-046 {$label} ({$version}) guarded sibling inserts and idempotence\n");
     } catch (Throwable $exception) {
         $engineFailures[] = $label . ': ' . $exception->getMessage();
     } finally {
