@@ -75,6 +75,9 @@ class MigrationController extends Controller
         foreach ($result['baselined'] as $filename) {
             $this->stdout("  Baselined {$filename}\n");
         }
+        foreach ($result['warnings'] ?? [] as $warning) {
+            $this->stderr($warning . "\n");
+        }
 
         return ExitCode::OK;
     }

@@ -41,7 +41,7 @@ class MigrationService
         $files = [];
         foreach ($paths as $path) {
             $filename = basename($path);
-            $number = self::migrationNumber($filename);
+            $number = preg_match('/^(\d+)_/', $filename, $matches) === 1 ? $matches[1] : '';
             $sql = (string)file_get_contents($path);
             $files[] = [
                 'path' => $path,
@@ -156,12 +156,31 @@ class MigrationService
             }
 
             $started = microtime(true);
-            self::executeMigrationFile($db, $file); if ($file['filename'] === '068_marc_field_combination_finder.sql' && !self::migrationAppearsApplied($db, $file['filename'])) throw new \RuntimeException('Migration 068 did not install the canonical MARC combination finder definition.'); if ($file['filename'] === '069_marc_combination_finder_record_scopes.sql' && !self::migrationAppearsApplied($db, $file['filename'])) throw new \RuntimeException('Migration 069 did not install the canonical MARC combination finder definition.'); if ($file['filename'] === '072_shared_record_check.sql' && !self::migrationAppearsApplied($db, $file['filename'])) throw new \RuntimeException('Migration 072 did not install the canonical shared record report.'); if ($file['filename'] === '076_item_count_campus_table.sql' && !ItemCountCampusMigrationRecognitionService::warnIfUnapplied($db)) continue;
+            self::executeMigrationFile($db, $file);
+            $warning = self::postExecutionWarning($db, $file);
+            if ($warning !== null) {
+                $result['warnings'][] = $warning;
+                continue;
+            }
             self::recordApplied($db, $file, (int)round((microtime(true) - $started) * 1000));
             $result['applied'][] = $file['filename'];
         }
 
         return $result;
+    }
+
+    private static function postExecutionWarning($db, array $file): ?string
+    {
+        $filename = $file['filename'];
+        $checks = [
+            '068_marc_field_combination_finder.sql' => 'Migration 068 did not install the canonical MARC combination finder definition.',
+            '069_marc_combination_finder_record_scopes.sql' => 'Migration 069 did not install the canonical MARC combination finder definition.',
+            '072_shared_record_check.sql' => 'Migration 072 did not install the canonical shared record report.',
+        ];
+        if (isset($checks[$filename]) && !self::migrationAppearsApplied($db, $filename)) {
+            throw new \RuntimeException($checks[$filename]);
+        }
+        return $filename === '076_item_count_campus_table.sql' ? ItemCountCampusMigrationRecognitionService::warningIfUnapplied($db) : null;
     }
 
     public static function ensureSchemaTable($db): void
@@ -171,10 +190,7 @@ class MigrationService
 
     public static function loadAppliedRows($db): array
     {
-        if ($db->schema->getTableSchema('schema_migrations', true) === null) {
-            return [];
-        }
-
+        if ($db->schema->getTableSchema('schema_migrations', true) === null) return [];
         return $db->createCommand('SELECT filename, checksum FROM schema_migrations ORDER BY filename')->queryAll();
     }
 
@@ -512,30 +528,19 @@ class MigrationService
 
     private static function hasColumns($db, string $table, array $columns): bool
     {
-        foreach ($columns as $column) {
-            if (!self::hasColumn($db, $table, (string)$column)) {
-                return false;
-            }
-        }
-
+        foreach ($columns as $column) if (!self::hasColumn($db, $table, (string)$column)) return false;
         return true;
     }
 
     private static function rowExists($db, string $table, string $where, array $params = []): bool
     {
-        if (!self::hasTable($db, $table)) {
-            return false;
-        }
-
+        if (!self::hasTable($db, $table)) return false;
         return (int)$db->createCommand("SELECT COUNT(*) FROM {$table} WHERE {$where}", $params)->queryScalar() > 0;
     }
 
     private static function tableRowCount($db, string $table): int
     {
-        if (!self::hasTable($db, $table)) {
-            return 0;
-        }
-
+        if (!self::hasTable($db, $table)) return 0;
         return (int)$db->createCommand("SELECT COUNT(*) FROM {$table}")->queryScalar();
     }
 
@@ -552,11 +557,6 @@ class MigrationService
         )->queryOne();
 
         return is_array($row) && stripos((string)($row['COLUMN_TYPE'] ?? ''), $needle) !== false;
-    }
-
-    private static function migrationNumber(string $filename): string
-    {
-        return preg_match('/^(\d+)_/', $filename, $matches) === 1 ? $matches[1] : '';
     }
 
     private static function nonIdempotentRiskReasons(string $sql): array

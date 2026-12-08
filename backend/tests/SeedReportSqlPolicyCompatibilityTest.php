@@ -74,32 +74,7 @@ function seedReportPolicyParseValues(string $statement, int $statementNumber): a
 
         $quoted = $statement[$offset] === "'";
         if ($quoted) {
-            $offset++;
-            $value = '';
-            $closed = false;
-            while ($offset < $length) {
-                $character = $statement[$offset];
-                if ($character === '\\' && $offset + 1 < $length) {
-                    $value .= $character . $statement[$offset + 1];
-                    $offset += 2;
-                    continue;
-                }
-                if ($character === "'") {
-                    if ($offset + 1 < $length && $statement[$offset + 1] === "'") {
-                        $value .= "''";
-                        $offset += 2;
-                        continue;
-                    }
-                    $offset++;
-                    $closed = true;
-                    break;
-                }
-                $value .= $character;
-                $offset++;
-            }
-            if (!$closed) {
-                seedReportPolicyFail("Report statement {$statementNumber} has an unterminated string value.");
-            }
+            $value = seedReportPolicyScanQuotedValue($statement, $offset);
         } else {
             $valueStart = $offset;
             while ($offset < $length && $statement[$offset] !== ',' && $statement[$offset] !== ')') {

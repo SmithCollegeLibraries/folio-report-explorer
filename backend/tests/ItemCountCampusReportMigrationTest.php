@@ -40,31 +40,7 @@ function rpt044ParseSqlValues(string $statement): array
         while ($offset < $length && ctype_space($statement[$offset])) $offset++;
         if ($statement[$offset] === ')') break;
         if ($statement[$offset] === "'") {
-            $offset++;
-            $value = '';
-            $closed = false;
-            while ($offset < $length) {
-                $character = $statement[$offset];
-                if ($character === '\\' && $offset + 1 < $length) {
-                    $value .= $character . $statement[$offset + 1];
-                    $offset += 2;
-                    continue;
-                }
-                if ($character === "'") {
-                    if ($offset + 1 < $length && $statement[$offset + 1] === "'") {
-                        $value .= "''";
-                        $offset += 2;
-                        continue;
-                    }
-                    $offset++;
-                    $closed = true;
-                    break;
-                }
-                $value .= $character;
-                $offset++;
-            }
-            rpt044Assert($closed, 'Report 10 seed row has closed SQL string values.');
-            $values[] = seedReportPolicyDecode($value);
+            $values[] = seedReportPolicyDecode(seedReportPolicyScanQuotedValue($statement, $offset));
         } else {
             $valueStart = $offset;
             while ($offset < $length && $statement[$offset] !== ',' && $statement[$offset] !== ')') $offset++;
@@ -144,6 +120,7 @@ rpt044Assert(strpos($migrationStatements[0], 'LOCATE(') !== false && strpos($mig
 rpt044Assert(strpos($migrationStatements[1], 'JSON_SEARCH(') !== false && strpos($migrationStatements[1], 'JSON_UNQUOTE(') !== false && strpos($migrationStatements[1], 'JSON_SET(') !== false, 'The campusName option path is found, decoded and set through JSON functions.');
 rpt044Assert(strpos($migrationStatements[1], "JSON_SEARCH(LOWER(parameters), 'all', 'campusname'") !== false && strpos($migrationStatements[1], 'JSON_LENGTH(') !== false, 'The option update requires a unique engine-independent case-insensitive name match.');
 rpt044Assert(strpos($migrationStatements[1], "JSON_SEARCH(parameters, 'one', 'campusName'") !== false, 'The option update finds the exact case-sensitive campusName path.');
+rpt044Assert(strpos($migrationStatements[1], "REGEXP '^[$][[][0-9]+[]][.]name$'") !== false, 'The option update accepts only the exact top-level name path shape.');
 rpt044Assert(strpos($migrationStatements[1], 'BINARY JSON_EXTRACT') !== false && strpos($migrationStatements[1], 'JSON_QUOTE(JSON_UNQUOTE(') !== false, 'The option update skips lossy JSON decode/re-encode round trips.');
 foreach ($migrationStatements as $statement) {
     rpt044Assert(strpos($statement, "WHERE slug = 'item-count-by-material-and-campus'") !== false, 'Each update selects report 10 by slug.');
@@ -155,8 +132,6 @@ rpt044Assert($riskMethod->invoke(null, $migration) === [], 'Migration 076 has no
 final class Rpt044RecognitionDatabase
 {
     public $report;
-    public $executedStatements = [];
-    public $ledger = [];
 
     public function __construct($report)
     {
@@ -174,7 +149,6 @@ final class Rpt044RecognitionCommand
     private $database;
     private $sql;
     private $params;
-    private $insert = null;
 
     public function __construct($database, $sql, array $params)
     {
@@ -189,28 +163,6 @@ final class Rpt044RecognitionCommand
         rpt044Assert(strpos((string)$this->sql, 'WHERE slug = :slug') !== false, 'Recognition filters by the bound slug.');
         rpt044Assert(($this->params[':slug'] ?? null) === 'item-count-by-material-and-campus', 'Recognition binds the report slug through :slug.');
         return $this->database->report === null ? false : $this->database->report;
-    }
-
-    public function setRawSql(string $sql)
-    {
-        $this->sql = $sql;
-        return $this;
-    }
-
-    public function insert(string $table, array $values)
-    {
-        $this->insert = [$table, $values];
-        return $this;
-    }
-
-    public function execute()
-    {
-        if ($this->insert !== null) {
-            $this->database->ledger[] = $this->insert;
-        } elseif ($this->sql !== null) {
-            $this->database->executedStatements[] = $this->sql;
-        }
-        return 1;
     }
 }
 
@@ -241,6 +193,16 @@ foreach ([
     rpt044Assert($recognize->invoke(null, $db, '076_item_count_campus_table.sql') === $case[1], $case[2]);
 }
 rpt044Assert($recognize->invoke(null, new Rpt044RecognitionDatabase(null), '076_item_count_campus_table.sql'), 'Recognize 076 when report 10 is absent.');
+set_error_handler(function ($severity, $message) { throw new ErrorException($message, 0, $severity); });
+try {
+    $nonStringOptions = [
+        'sql_template' => rpt044ExpectedSql(),
+        'parameters' => json_encode([['name' => 'campusName', 'options_sql' => ['inventory."loc-campus__t"']]]),
+    ];
+    rpt044Assert($recognize->invoke(null, new Rpt044RecognitionDatabase($nonStringOptions), '076_item_count_campus_table.sql'), 'Ignore a non-string campusName.options_sql during recognition.');
+} finally {
+    restore_error_handler();
+}
 
 function rpt044RunFiles(): array
 {
@@ -254,33 +216,26 @@ function rpt044RunFiles(): array
     return app\services\MigrationService::discoverMigrationFiles($directory);
 }
 
-function rpt044RunWithWarning(array $report, array $ledger = [], bool $dryRun = false): array
+function rpt044Run(array $report, array $ledger = [], bool $dryRun = false): array
 {
     $db = new Rpt044RunDatabase($report);
     $db->ledger = $ledger;
-    $warningPath = sys_get_temp_dir() . '/rpt044-warning-' . bin2hex(random_bytes(5));
-    $previousLog = (string)ini_get('error_log');
-    ini_set('error_log', $warningPath);
-    try {
-        $result = app\services\MigrationService::run($db, dirname(rpt044RunFiles()[0]['path']), $dryRun);
-    } finally {
-        ini_set('error_log', $previousLog);
-    }
-    $warning = is_file($warningPath) ? (string)file_get_contents($warningPath) : '';
-    @unlink($warningPath);
-    return [$db, $result, $warning];
+    $result = app\services\MigrationService::run($db, dirname(rpt044RunFiles()[0]['path']), $dryRun);
+    return [$db, $result];
 }
 
 $files = rpt044RunFiles();
 $fileChecksums = array_column($files, 'checksum', 'filename');
+$expected076Statements = app\services\MigrationService::splitSqlStatements($migration);
 $oldOptions = 'SELECT DISTINCT name AS value, name AS label FROM inventory."loc-campus__t" ORDER BY name';
 $seedStaleReport = [
     'slug' => 'item-count-by-material-and-campus',
     'sql_template' => rpt044ExpectedSql(true),
     'parameters' => json_encode(rpt044ExpectedParameters($oldOptions)),
 ];
-list($appliedDb, $appliedResult) = rpt044RunWithWarning($seedStaleReport);
+list($appliedDb, $appliedResult) = rpt044Run($seedStaleReport);
 rpt044Assert(($appliedResult['applied'] ?? []) === ['076_item_count_campus_table.sql'], 'The empty-ledger run executes stale 076.');
+rpt044Assert($appliedDb->executed === $expected076Statements, 'The stale empty-ledger run executes the exact 076 statement sequence.');
 rpt044Assert(($appliedResult['baselined'] ?? []) === ['002_earlier_non075.sql'], 'The empty-ledger run baselines an earlier non-075 migration passed beside 076.');
 rpt044Assert($appliedDb->report['sql_template'] === rpt044ExpectedSql(), 'The run persists the repaired report SQL.');
 $persistedParameters = json_decode($appliedDb->report['parameters'], true);
@@ -288,25 +243,59 @@ rpt044Assert($persistedParameters[1]['options_sql'] === 'SELECT DISTINCT name AS
 $recordedChecksums = array_column($appliedDb->ledger, 'checksum', 'filename');
 rpt044Assert(($recordedChecksums['002_earlier_non075.sql'] ?? null) === $fileChecksums['002_earlier_non075.sql'], 'The empty-ledger run records the earlier migration checksum.');
 rpt044Assert(($recordedChecksums['076_item_count_campus_table.sql'] ?? null) === hash_file('sha256', __DIR__ . '/../../mysql/migrations/076_item_count_campus_table.sql'), 'The empty-ledger run records the exact 076 filename and checksum.');
+$applied076Rows = array_filter($appliedDb->ledger, function ($row) { return $row['filename'] === '076_item_count_campus_table.sql'; });
+rpt044Assert(count($applied076Rows) === 1, 'The stale empty-ledger run records exactly one 076 ledger row.');
 $fixedReport = [
     'slug' => 'item-count-by-material-and-campus', 'sql_template' => rpt044ExpectedSql(),
     'parameters' => json_encode(rpt044ExpectedParameters('SELECT DISTINCT name AS value, name AS label FROM inventory.loccampus__t ORDER BY name')),
 ];
-list($fixedDb, $fixedResult) = rpt044RunWithWarning($fixedReport);
+list($fixedDb, $fixedResult) = rpt044Run($fixedReport);
 rpt044Assert(($fixedResult['baselined'] ?? []) === ['002_earlier_non075.sql', '076_item_count_campus_table.sql'], 'The empty-ledger run baselines 076 when both report fields are already fixed.');
 rpt044Assert($fixedDb->report === $fixedReport, 'Baselining fixed 076 leaves the report unchanged.');
+rpt044Assert($fixedDb->executed === [], 'The fixed empty-ledger run does not execute 076 statements.');
+$fixed076Rows = array_filter($fixedDb->ledger, function ($row) { return $row['filename'] === '076_item_count_campus_table.sql'; });
+rpt044Assert(count($fixed076Rows) === 1, 'The fixed empty-ledger run records exactly one 076 ledger row.');
 
 $ownerEdited = ['slug' => 'item-count-by-material-and-campus', 'sql_template' => 'SELECT name FROM "inventory"."loc-campus__t"', 'parameters' => '[]'];
-list($emptyOwnerDb, $emptyOwnerResult, $emptyOwnerWarning) = rpt044RunWithWarning($ownerEdited);
+list($emptyOwnerDb, $emptyOwnerResult) = rpt044Run($ownerEdited);
 rpt044Assert(!in_array('076_item_count_campus_table.sql', array_column($emptyOwnerDb->ledger, 'filename'), true), 'The empty-ledger run does not record 076 while owner-edited SQL remains stale.');
 rpt044Assert(($emptyOwnerResult['dryRun'] ?? true) === false, 'The empty-ledger stale run continues successfully.');
-rpt044Assert(strpos($emptyOwnerWarning, 'item-count-by-material-and-campus') !== false && strpos($emptyOwnerWarning, 'sql_template') !== false && strpos($emptyOwnerWarning, 'owner repair needed') !== false, 'The empty-ledger run warns with the slug, stale field, and owner repair instruction.');
+rpt044Assert(count($emptyOwnerResult['warnings'] ?? []) === 1 && strpos($emptyOwnerResult['warnings'][0], 'item-count-by-material-and-campus') !== false && strpos($emptyOwnerResult['warnings'][0], 'sql_template') !== false && strpos($emptyOwnerResult['warnings'][0], 'owner repair needed') !== false, 'The empty-ledger run returns a warning with the slug, stale field, and owner repair instruction.');
 $ordinaryLedger = [['filename' => '002_earlier_non075.sql', 'checksum' => $fileChecksums['002_earlier_non075.sql'], 'execution_ms' => 0]];
-list($ordinaryOwnerDb, $ordinaryOwnerResult, $ordinaryOwnerWarning) = rpt044RunWithWarning($ownerEdited, $ordinaryLedger);
+list($ordinaryOwnerDb, $ordinaryOwnerResult) = rpt044Run($ownerEdited, $ordinaryLedger);
 rpt044Assert(!in_array('076_item_count_campus_table.sql', array_column($ordinaryOwnerDb->ledger, 'filename'), true), 'The ordinary-ledger run does not record 076 while owner-edited SQL remains stale.');
 rpt044Assert(($ordinaryOwnerResult['dryRun'] ?? true) === false, 'The ordinary-ledger stale run continues successfully.');
-rpt044Assert(strpos($ordinaryOwnerWarning, 'sql_template') !== false && strpos($ordinaryOwnerWarning, 'owner repair needed') !== false, 'The ordinary-ledger run warns when owner-edited SQL remains stale.');
-list($dryRunDb, $dryRunResult) = rpt044RunWithWarning($seedStaleReport, [], true);
+rpt044Assert(count($ordinaryOwnerResult['warnings'] ?? []) === 1 && strpos($ordinaryOwnerResult['warnings'][0], 'sql_template') !== false && strpos($ordinaryOwnerResult['warnings'][0], 'owner repair needed') !== false, 'The ordinary-ledger run returns a warning when owner-edited SQL remains stale.');
+
+$arrayNameOptions = [['name' => ['campusName'], 'options_sql' => $oldOptions]];
+$arrayNameReport = [
+    'slug' => 'item-count-by-material-and-campus', 'sql_template' => rpt044ExpectedSql(),
+    'parameters' => json_encode($arrayNameOptions),
+];
+list($arrayNameDb, $arrayNameResult) = rpt044Run($arrayNameReport, $ordinaryLedger);
+rpt044Assert($arrayNameDb->report === $arrayNameReport, 'The array-valued name case leaves the report row unchanged.');
+rpt044Assert(count($arrayNameResult['warnings'] ?? []) === 1 && strpos($arrayNameResult['warnings'][0], 'campusName.options_sql') !== false, 'The array-valued name case returns an owner repair warning.');
+rpt044Assert(!in_array('076_item_count_campus_table.sql', array_column($arrayNameDb->ledger, 'filename'), true), 'The array-valued name case does not ledger 076.');
+
+$nonStringOptions = [
+    'slug' => 'item-count-by-material-and-campus', 'sql_template' => rpt044ExpectedSql(true),
+    'parameters' => json_encode([['name' => 'campusName', 'options_sql' => ['inventory."loc-campus__t"']]]),
+];
+list($nonStringDb, $nonStringResult) = rpt044Run($nonStringOptions);
+$nonStringParameters = json_decode($nonStringDb->report['parameters'], true);
+rpt044Assert($nonStringDb->report['sql_template'] === rpt044ExpectedSql(), 'The SQL template is repaired alongside non-string options_sql.');
+rpt044Assert($nonStringParameters[0]['options_sql'] === ['inventory."loc-campus__t"'], 'Non-string campusName.options_sql is preserved.');
+rpt044Assert(!empty($nonStringResult['applied']) && empty($nonStringResult['warnings'] ?? []), 'A non-string options_sql does not keep repaired migration 076 stale.');
+
+$invalidParameters = [
+    'slug' => 'item-count-by-material-and-campus', 'sql_template' => rpt044ExpectedSql(), 'parameters' => '{"name":"campusName"}',
+];
+list($invalidParametersDb, $invalidParametersResult) = rpt044Run($invalidParameters);
+rpt044Assert(!in_array('076_item_count_campus_table.sql', array_column($invalidParametersDb->ledger, 'filename'), true), 'A non-array parameters value does not ledger 076.');
+$invalidParametersWarning = implode(' ', $invalidParametersResult['warnings'] ?? []);
+rpt044Assert(strpos($invalidParametersWarning, 'parameters field that is not a JSON array') !== false && strpos($invalidParametersWarning, 'still references loc-campus__t in parameters') === false, 'A malformed parameters warning describes an uncheckable value without claiming it contains the old table.');
+
+list($dryRunDb, $dryRunResult) = rpt044Run($seedStaleReport, [], true);
 rpt044Assert(empty($dryRunDb->writes) && empty($dryRunDb->executed) && $dryRunDb->ledger === [] && $dryRunDb->report === $seedStaleReport, 'The empty-ledger dry run leaves report and ledger data unchanged and executes no migrations.');
 $runDirectory = dirname($files[0]['path']);
 @unlink($runDirectory . '/002_earlier_non075.sql');

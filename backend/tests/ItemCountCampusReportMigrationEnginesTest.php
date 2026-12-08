@@ -253,6 +253,26 @@ foreach ($configuredEngines as $label => $config) {
         rpt044EngineAssert($duplicateRowAfter['updated_at'] === $duplicateBefore['updated_at'], $label . ' preserves updated_at when duplicate parameters skip the update.');
         rpt044EngineAssert(!rpt044EngineMigrationAppearsApplied($appDb), $label . ' reports duplicate stale campusName options as unapplied.');
 
+        $arrayNameParameters = [['name' => ['campusName'], 'options_sql' => $campusOptions]];
+        $appDb->createCommand()->update('report_templates', [
+            'sql_template' => rpt044ExpectedSql(), 'parameters' => json_encode($arrayNameParameters),
+            'updated_at' => $report10['updated_at'],
+        ], ['slug' => 'item-count-by-material-and-campus'])->execute();
+        $arrayNameBefore = rpt044EngineFetch($appDb, 'item-count-by-material-and-campus');
+        $arrayNameChanged = rpt044EngineRunMigration($appDb, $migrationPath);
+        $arrayNameAfter = rpt044EngineFetch($appDb, 'item-count-by-material-and-campus');
+        $arrayNameBeforeOtherFields = $arrayNameBefore;
+        $arrayNameAfterOtherFields = $arrayNameAfter;
+        unset($arrayNameBeforeOtherFields['parameters'], $arrayNameAfterOtherFields['parameters']);
+        $arrayNameActual = json_decode($arrayNameAfter['parameters'], true);
+        rpt044EngineAssert($arrayNameChanged === 0, $label . ' skips the nested JSON name path.');
+        rpt044EngineAssert($arrayNameActual === $arrayNameParameters, $label . ' leaves the array-valued name row unchanged.');
+        rpt044EngineAssert($arrayNameAfter['parameters'] === $arrayNameBefore['parameters']
+            && $arrayNameAfterOtherFields === $arrayNameBeforeOtherFields, $label . ' preserves the entire row when the nested name path skips.');
+        rpt044EngineAssert(!rpt044EngineMigrationAppearsApplied($appDb), $label . ' recognizes the stale option under an array-valued name as unapplied.');
+        $arrayNameWarning = app\services\ItemCountCampusMigrationRecognitionService::warningIfUnapplied($appDb);
+        rpt044EngineAssert(strpos((string)$arrayNameWarning, 'campusName.options_sql') !== false, $label . ' produces an owner repair warning for the nested name path.');
+
         $appDb->createCommand()->delete('report_templates', ['slug' => 'item-count-by-material-and-campus'])->execute();
         rpt044EngineAssert(rpt044EngineRunMigration($appDb, $migrationPath) === 0, $label . ' tolerates a missing report row.');
         $appDb->close();

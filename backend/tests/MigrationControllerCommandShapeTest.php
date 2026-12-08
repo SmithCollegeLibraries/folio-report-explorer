@@ -28,6 +28,9 @@ assertMigrationCommandContains('class MigrationController', $controller, 'Migrat
 assertMigrationCommandContains('function actionAudit()', $controller, 'Migration controller should expose audit command.');
 assertMigrationCommandContains('function actionRun()', $controller, 'Migration controller should expose run command.');
 assertMigrationCommandContains('Yii::$app->db', $controller, 'Migration controller should use the configured Yii local DB.');
+assertMigrationCommandContains("foreach (\$result['warnings'] ?? [] as \$warning)", $controller, 'Migration run should print returned warnings.');
+assertMigrationCommandContains('$this->stderr($warning', $controller, 'Migration warnings should reach the deploy console on stderr.');
+assertMigrationCommandContains('return ExitCode::OK;', $controller, 'Migration warnings should not change the successful run exit code.');
 assertMigrationCommandContains('class MigrationService', $service, 'Migration service should exist.');
 assertMigrationCommandContains('function schemaMigrationsTableSql()', $service, 'Migration service should define ledger DDL.');
 assertMigrationCommandContains('function run(', $service, 'Migration service should apply unapplied migrations.');

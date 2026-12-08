@@ -269,11 +269,15 @@ class Rpt044RunCommand
                 $newSql = str_replace('inventory."loc-campus__t"', 'inventory.loccampus__t', $this->db->report['sql_template']);
                 if ($newSql !== $this->db->report['sql_template']) { $this->db->report['sql_template'] = $newSql; $changed++; }
             } else {
-                $parameters = json_decode($this->db->report['parameters'], true);
+                $rawParameters = $this->db->report['parameters'];
+                $parameters = is_array(json_decode($rawParameters)) ? json_decode($rawParameters, true) : [];
                 $matches = [];
-                foreach ($parameters as $index => $parameter) if (strcasecmp((string)($parameter['name'] ?? ''), 'campusName') === 0) $matches[] = $index;
+                foreach ($parameters as $index => $parameter) {
+                    if (is_string($parameter['name'] ?? null) && strcasecmp($parameter['name'], 'campusName') === 0) $matches[] = $index;
+                }
                 if (count($matches) === 1 && ($parameters[$matches[0]]['name'] ?? null) === 'campusName'
-                    && strpos((string)($parameters[$matches[0]]['options_sql'] ?? ''), 'inventory."loc-campus__t"') !== false) {
+                    && is_string($parameters[$matches[0]]['options_sql'] ?? null)
+                    && strpos($parameters[$matches[0]]['options_sql'], 'inventory."loc-campus__t"') !== false) {
                     $parameters[$matches[0]]['options_sql'] = str_replace('inventory."loc-campus__t"', 'inventory.loccampus__t', $parameters[$matches[0]]['options_sql']);
                     $this->db->report['parameters'] = json_encode($parameters);
                     $changed++;

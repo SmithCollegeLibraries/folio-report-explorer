@@ -12,17 +12,24 @@ final class ItemCountCampusMigrationRecognitionService
         return empty(self::staleFields($db));
     }
 
-    public static function warnIfUnapplied($db): bool
+    public static function warningIfUnapplied($db): ?string
     {
         $fields = self::staleFields($db);
         if (empty($fields)) {
-            return true;
+            return null;
         }
-        error_log(
-            'WARNING: Report slug ' . self::REPORT_SLUG . ' still references loc-campus__t in '
-                . implode(', ', $fields) . '; owner repair needed.'
-        );
-        return false;
+        $parametersInvalid = in_array('parameters', $fields, true);
+        $staleFields = array_diff($fields, ['parameters']);
+        $message = 'WARNING: Report slug ' . self::REPORT_SLUG;
+        if (!empty($staleFields)) {
+            $message .= ' still references loc-campus__t in ' . implode(', ', $staleFields);
+        }
+        if ($parametersInvalid) {
+            $message .= empty($staleFields)
+                ? ' has a parameters field that is not a JSON array, so campusName.options_sql could not be checked'
+                : '; parameters field is not a JSON array, so campusName.options_sql could not be checked';
+        }
+        return $message . '; owner repair needed.';
     }
 
     private static function staleFields($db): array
@@ -35,18 +42,22 @@ final class ItemCountCampusMigrationRecognitionService
             return [];
         }
         $fields = [];
-        if (strpos((string)($report['sql_template'] ?? ''), 'loc-campus__t') !== false) {
+        if (is_string($report['sql_template'] ?? null)
+            && strpos($report['sql_template'], 'loc-campus__t') !== false) {
             $fields[] = 'sql_template';
         }
 
-        $parameters = json_decode((string)($report['parameters'] ?? ''), true);
+        $parameters = json_decode(is_string($report['parameters'] ?? null) ? $report['parameters'] : '');
         if (!is_array($parameters)) {
             $fields[] = 'parameters';
             return $fields;
         }
         foreach ($parameters as $parameter) {
-            if (is_array($parameter) && ($parameter['name'] ?? '') === 'campusName'
-                && strpos((string)($parameter['options_sql'] ?? ''), 'loc-campus__t') !== false) {
+            $name = is_object($parameter) ? ($parameter->name ?? null) : null;
+            $campusName = $name === 'campusName'
+                || (is_array($name) && in_array('campusName', $name, true));
+            $optionsSql = is_object($parameter) ? ($parameter->options_sql ?? null) : null;
+            if ($campusName && is_string($optionsSql) && strpos($optionsSql, 'loc-campus__t') !== false) {
                 $fields[] = 'campusName.options_sql';
                 break;
             }
@@ -75,7 +86,9 @@ final class ItemCountCampusMigrationRecognitionService
             if (!$dryRun) {
                 $started = microtime(true);
                 MigrationService::executeMigrationFile($db, $campusFile);
-                if (!self::warnIfUnapplied($db)) {
+                $warning = self::warningIfUnapplied($db);
+                if ($warning !== null) {
+                    $result['warnings'][] = $warning;
                     return $result;
                 }
                 $db->createCommand()->insert('schema_migrations', [
