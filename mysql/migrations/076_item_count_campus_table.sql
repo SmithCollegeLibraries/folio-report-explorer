@@ -2,7 +2,7 @@ UPDATE report_templates
 SET sql_template = REPLACE(sql_template, 'inventory."loc-campus__t"', 'inventory.loccampus__t'),
     updated_at = updated_at
 WHERE slug = 'item-count-by-material-and-campus'
-  AND LOCATE('inventory."loc-campus__t"', sql_template) > 0;
+  AND LOCATE(BINARY 'inventory."loc-campus__t"', BINARY sql_template) > 0;
 
 UPDATE report_templates
 SET parameters = JSON_SET(
@@ -30,8 +30,8 @@ WHERE slug = 'item-count-by-material-and-campus'
       JSON_UNQUOTE(JSON_SEARCH(parameters, 'one', 'campusName', NULL, '$[*].name'))
   )) = BINARY 'campusName'
   AND LOCATE(
-      'inventory."loc-campus__t"',
-      JSON_UNQUOTE(JSON_EXTRACT(
+      BINARY 'inventory."loc-campus__t"',
+      BINARY JSON_UNQUOTE(JSON_EXTRACT(
           parameters,
           REPLACE(JSON_UNQUOTE(JSON_SEARCH(parameters, 'one', 'campusName', NULL, '$[*].name')), '.name', '.options_sql')
       ))

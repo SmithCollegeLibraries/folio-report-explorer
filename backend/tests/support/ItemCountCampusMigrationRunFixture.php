@@ -105,11 +105,8 @@ class Rpt044FixtureTableSchema
 
 class Rpt044RunSchema
 {
-    public $ledgerExists = true;
-
     public function getTableSchema($table, $refresh = false)
     {
-        if ($table === 'schema_migrations' && !$this->ledgerExists) return null;
         if ($table === 'acrl_statistics') return null;
         $columns = [];
         if ($table === 'report_templates') {

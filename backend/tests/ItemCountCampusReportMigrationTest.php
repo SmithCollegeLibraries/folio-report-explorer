@@ -117,6 +117,8 @@ rpt044Assert(strpos($migration, '\\') === false && stripos($migration, ' LIKE ')
 rpt044Assert(stripos($migration, 'INSERT') === false && stripos($migration, 'REPLACE INTO') === false, 'Migration 076 does not insert or upsert report rows.');
 rpt044Assert(substr_count($migration, 'updated_at = updated_at') === 2, 'Both updates preserve the historical timestamp.');
 rpt044Assert(strpos($migrationStatements[0], 'LOCATE(') !== false && strpos($migrationStatements[0], 'sql_template = REPLACE(') !== false, 'The SQL field update is guarded by its own stale fragment.');
+rpt044Assert(strpos($migrationStatements[0], "LOCATE(BINARY 'inventory.\"loc-campus__t\"', BINARY sql_template)") !== false
+    && substr_count($migrationStatements[1], "BINARY 'inventory.\"loc-campus__t\"'") === 1, 'Both stale-reference guards compare bytes.');
 rpt044Assert(strpos($migrationStatements[1], 'JSON_SEARCH(') !== false && strpos($migrationStatements[1], 'JSON_UNQUOTE(') !== false && strpos($migrationStatements[1], 'JSON_SET(') !== false, 'The campusName option path is found, decoded and set through JSON functions.');
 rpt044Assert(strpos($migrationStatements[1], "JSON_SEARCH(LOWER(parameters), 'all', 'campusname'") !== false && strpos($migrationStatements[1], 'JSON_LENGTH(') !== false, 'The option update requires a unique engine-independent case-insensitive name match.');
 rpt044Assert(strpos($migrationStatements[1], "JSON_SEARCH(parameters, 'one', 'campusName'") !== false, 'The option update finds the exact case-sensitive campusName path.');
@@ -274,6 +276,7 @@ rpt044Assert(count($ordinaryOwnerResult['warnings'] ?? []) === 1 && strpos($ordi
 foreach ([
     'array-valued' => ['campusName'],
     'object-valued' => ['variant' => 'campusName'],
+    'nested-array-valued' => [['campusName']],
 ] as $nameShape => $name) {
     $nestedNameReport = [
         'slug' => 'item-count-by-material-and-campus', 'sql_template' => rpt044ExpectedSql(),

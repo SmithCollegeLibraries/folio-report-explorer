@@ -64,12 +64,12 @@ function seedReportPolicyParseValues(string $statement, int $statementNumber): a
     $values = [];
     $length = strlen($statement);
     $offset = $rowStart + 1;
-    for ($field = 0; $field < 8; $field++) {
+    while ($offset < $length) {
         while ($offset < $length && ctype_space($statement[$offset])) {
             $offset++;
         }
         if ($offset >= $length || $statement[$offset] === ')') {
-            seedReportPolicyFail("Report statement {$statementNumber} has fewer than eight values.");
+            seedReportPolicyFail("Report statement {$statementNumber} has an incomplete VALUES row.");
         }
 
         $quoted = $statement[$offset] === "'";
@@ -90,18 +90,27 @@ function seedReportPolicyParseValues(string $statement, int $statementNumber): a
         while ($offset < $length && ctype_space($statement[$offset])) {
             $offset++;
         }
-        if ($field < 7 && $offset < $length && $statement[$offset] === ',') {
+        if ($offset < $length && $statement[$offset] === ',') {
             $offset++;
             continue;
         }
-        if ($field === 7 && $offset < $length
-            && ($statement[$offset] === ',' || $statement[$offset] === ')')) {
+        if ($offset < $length && $statement[$offset] === ')') {
+            if (count($values) < 8) {
+                seedReportPolicyFail("Report statement {$statementNumber} has fewer than eight values.");
+            }
+            $offset++;
+            while ($offset < $length && ctype_space($statement[$offset])) {
+                $offset++;
+            }
+            if ($offset >= $length || $statement[$offset] !== ';') {
+                seedReportPolicyFail("Report statement {$statementNumber} has no VALUES terminator.");
+            }
             return $values;
         }
         seedReportPolicyFail("Report statement {$statementNumber} has an invalid VALUES separator.");
     }
 
-    return $values;
+    seedReportPolicyFail("Report statement {$statementNumber} has an unterminated VALUES row.");
 }
 
 function seedReportPolicyStringValue(array $values, int $index, int $statementNumber): string

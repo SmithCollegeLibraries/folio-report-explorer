@@ -54,9 +54,7 @@ final class ItemCountCampusMigrationRecognitionService
         }
         foreach ($parameters as $parameter) {
             $name = is_object($parameter) ? ($parameter->name ?? null) : null;
-            $campusName = $name === 'campusName'
-                || (is_array($name) && in_array('campusName', $name, true))
-                || (is_object($name) && in_array('campusName', get_object_vars($name), true));
+            $campusName = self::nameContainsCampusName($name);
             $optionsSql = is_object($parameter) ? ($parameter->options_sql ?? null) : null;
             if ($campusName && is_string($optionsSql) && strpos($optionsSql, 'loc-campus__t') !== false) {
                 $fields[] = 'campusName.options_sql';
@@ -64,6 +62,25 @@ final class ItemCountCampusMigrationRecognitionService
             }
         }
         return $fields;
+    }
+
+    private static function nameContainsCampusName($value): bool
+    {
+        if ($value === 'campusName') {
+            return true;
+        }
+        if (is_object($value)) {
+            $value = get_object_vars($value);
+        }
+        if (!is_array($value)) {
+            return false;
+        }
+        foreach ($value as $nestedValue) {
+            if (self::nameContainsCampusName($nestedValue)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public static function baselineCurrentSchema($db, array $files, bool $dryRun): array

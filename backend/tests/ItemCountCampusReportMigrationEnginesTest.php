@@ -111,7 +111,7 @@ foreach ($configuredEngines as $label => $config) {
     $appUser = 'rpt044_' . bin2hex(random_bytes(5));
     $appPassword = bin2hex(random_bytes(16));
     try {
-        rpt044EngineAssert(preg_match('/(?:^|;)dbname=/i', (string)$config['dsn']) !== 1, $label . ' admin DSN must omit dbname.');
+        rpt044EngineAssert(preg_match('/(?:^|[;:])dbname=/i', (string)$config['dsn']) !== 1, $label . ' admin DSN must omit dbname.');
         $admin = rpt044EngineConnection((string)$config['dsn'], (string)$config['user'], (string)$config['password']);
         $version = (string)$admin->createCommand('SELECT VERSION()')->queryScalar();
         rpt044EngineAssert($label === 'MySQL 8'
@@ -206,6 +206,21 @@ foreach ($configuredEngines as $label => $config) {
             rpt044EngineAssert($oneSidedAfter['updated_at'] === $oneSidedBefore['updated_at'], $label . ' preserves updated_at for a one-sided repair.');
         }
 
+        $uppercaseOptions = str_replace('inventory."loc-campus__t"', 'INVENTORY."loc-campus__t"', $campusOptions);
+        $uppercaseParameters = rpt044ExpectedParameters($uppercaseOptions);
+        $uppercaseSql = str_replace('inventory."loc-campus__t"', 'INVENTORY."loc-campus__t"', rpt044ExpectedSql(true));
+        $appDb->createCommand()->update('report_templates', [
+            'sql_template' => $uppercaseSql, 'parameters' => json_encode($uppercaseParameters),
+            'updated_at' => $report10['updated_at'],
+        ], ['slug' => 'item-count-by-material-and-campus'])->execute();
+        $uppercaseBefore = rpt044EngineFetch($appDb, 'item-count-by-material-and-campus');
+        $uppercaseChanged = rpt044EngineRunMigration($appDb, $migrationPath);
+        $uppercaseAfter = rpt044EngineFetch($appDb, 'item-count-by-material-and-campus');
+        rpt044EngineAssert($uppercaseChanged === 0, $label . ' does not write when the old reference differs by schema-name case.');
+        rpt044EngineAssert($uppercaseAfter['sql_template'] === $uppercaseBefore['sql_template']
+            && $uppercaseAfter['parameters'] === $uppercaseBefore['parameters'], $label . ' preserves both uppercase stored references.');
+        rpt044EngineAssert($uppercaseAfter['updated_at'] === $uppercaseBefore['updated_at'], $label . ' preserves updated_at for uppercase references.');
+
         $emojiOptions = 'SELECT DISTINCT name AS value, name AS label FROM inventory."loc-campus__t" WHERE name = \'📚\' ORDER BY name';
         $emojiParameters = rpt044ExpectedParameters($emojiOptions);
         $appDb->createCommand()->update('report_templates', [
@@ -256,6 +271,7 @@ foreach ($configuredEngines as $label => $config) {
         foreach ([
             'array-valued' => ['campusName'],
             'object-valued' => ['variant' => 'campusName'],
+            'nested-array-valued' => [['campusName']],
         ] as $nameShape => $name) {
             $nestedNameParameters = [['name' => $name, 'options_sql' => $campusOptions]];
             $appDb->createCommand()->update('report_templates', [
