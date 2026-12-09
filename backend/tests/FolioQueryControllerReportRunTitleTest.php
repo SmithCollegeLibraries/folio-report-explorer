@@ -481,6 +481,11 @@ reportRunIntegrationCase('saving from report history stores a replay snapshot ow
         Yii::$app->response->statusCode = 200;
         $saved = $controller->actionSave();
         reportRunIntegrationAssertSame(201, Yii::$app->response->statusCode, $label . ' should save a visible report run.');
+        reportRunIntegrationAssertSame(true, $saved['canEdit'] ?? null, $label . ' save response should allow editing the owned copy.');
+        reportRunIntegrationAssertSame(true, $saved['canDelete'] ?? null, $label . ' save response should allow deleting the owned copy.');
+        foreach (['user_id', 'userId', 'ownerId'] as $userIdField) {
+            reportRunIntegrationAssertSame(false, array_key_exists($userIdField, $saved), $label . ' save response must not expose a user id.');
+        }
         $row = Yii::$app->db->createCommand('SELECT * FROM saved_queries WHERE id = :id', [':id' => $saved['id']])->queryOne();
         reportRunIntegrationAssertSame($saverId, (int) $row['user_id'], $label . ' should own the saved copy.');
         reportRunIntegrationAssertSame('report', $row['source'], $label . ' should retain report identity.');
