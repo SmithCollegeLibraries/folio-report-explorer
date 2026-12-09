@@ -207,10 +207,14 @@ $directoryParameters = json_decode($definitions['location-directory']['parameter
 
 $collegeSmith = '10000000-0000-4000-8000-000000000001';
 $collegeFive = '10000000-0000-4000-8000-000000000002';
+$collegeZz = '10000000-0000-4000-8000-000000000003';
 $collegeStale = '10000000-0000-4000-8000-000000000099';
 $librarySmith = '20000000-0000-4000-8000-000000000001';
 $libraryFive = '20000000-0000-4000-8000-000000000002';
+$libraryZz = '20000000-0000-4000-8000-000000000003';
+$libraryStale = '20000000-0000-4000-8000-000000000099';
 $locationSmithAlpha = '30000000-0000-4000-8000-000000000001';
+$locationStale = '30000000-0000-4000-8000-000000000009';
 $locationStatus = '30000000-0000-4000-8000-000000000006';
 
 $shelfReport = locationFixtureTemplate($definitions['shelf-list-by-location']);
@@ -220,6 +224,7 @@ $shelfOptions = locationFixtureOptions($pdo, $shelfParameters);
 locationFixtureSame([
     ['', 'Choose a college'], ['__all__', 'All colleges'],
     [$collegeFive, 'Five Colleges'], [$collegeSmith, 'Smith College'],
+    [$collegeZz, 'ZZ Campus'],
 ], $shelfOptions['college'], 'Shelf List college picker follows placeholder, All colleges, and campus-name order.');
 locationFixtureSame([
     ['', 'Choose a location'],
@@ -231,6 +236,9 @@ locationFixtureSame([
     [$locationStatus, 'SC · Statuses'],
     ['30000000-0000-4000-8000-000000000005', 'SC · Suppressed Only'],
     ['30000000-0000-4000-8000-000000000007', 'SC · Unknown State'],
+    [$locationStale, 'Stale Lookup'],
+    ['30000000-0000-4000-8000-000000000010', 'ZZ · (none)'],
+    ['30000000-0000-4000-8000-000000000011', 'ZZ · Zeta Shelf'],
 ], $shelfOptions['location'], 'Location options include every non-null location id, disambiguate same names, and omit the id-less row.');
 $statusNames = [
     'Available', 'Checked out', 'Missing', 'Long missing', 'Aged to lost', 'Declared lost', 'Lost and paid',
@@ -250,7 +258,7 @@ locationFixtureSame([
 $temporaryOptions = locationFixtureOptions($pdo, $temporaryParameters);
 locationFixtureSame($shelfOptions['college'], $temporaryOptions['college'], 'Temporary Location uses the same required College picker.');
 locationFixtureSame([
-    [$libraryFive, 'FC · Neilson Library'], [$librarySmith, 'SC · Neilson Library'],
+    [$libraryFive, 'FC · Neilson Library'], [$librarySmith, 'SC · Neilson Library'], [$libraryZz, 'ZZ · ZZ Library'],
 ], $temporaryOptions['library'], 'Temporary Location library options show the home campus code and omit id-less libraries.');
 locationFixtureSame($shelfOptions['includeSuppressed'], $temporaryOptions['includeSuppressed'], 'Temporary Location suppression choices match the shared contract.');
 
@@ -264,6 +272,8 @@ $shelfColumns = ['Call number', 'Volume/enumeration', 'Copy', 'Barcode', 'Title'
 $shelfRows = [
     ['A', 'vol 3 no 3', 'C-3', 'SL-A1', 'Shelf fixture SL-A1', 'Missing', 'Book', '2026-01-01', 'it-shelf-a1'],
     ['A', NULL, 'C-4', 'SL-A2', 'Shelf fixture SL-A2', 'Available', 'Book', NULL, 'it-shelf-a2'],
+    ['A', NULL, 'C-9', 'SL-A3', 'Shelf fixture SL-A3', 'Available', 'Book', NULL, 'it-shelf-a3'],
+    [NULL, NULL, 'C-8', 'NULL-001', 'Temporary fixture NULL-001', NULL, 'Book', NULL, 'it-null-001'],
     ['Z', NULL, 'C-2', 'SL-Z', 'Shelf fixture SL-Z', 'Checked out', 'Book', '2026-02-02', 'it-shelf-z'],
     ['A', NULL, 'C-1', 'SL-B', 'Shelf fixture SL-B', 'Available', 'Book', '2026-02-01', 'it-shelf-b'],
     ['T 5', NULL, '5', 'TMP-005', 'Temporary fixture TMP-005', 'Available', 'Book', NULL, 'it-tmp-005'],
@@ -272,18 +282,28 @@ $shelfRows = [
 $shelfInputs = ['college' => $collegeSmith, 'location' => $locationSmithAlpha, 'itemStatus' => '', 'includeSuppressed' => ''];
 $shelfTable = locationFixtureAssertReport($pdo, $shelfReport, $shelfInputs, $shelfColumns, $shelfRows);
 locationFixtureAssert(preg_match('/\nLIMIT 10000$/', $shelfTable['sql']) === 1, 'Shelf List table and CSV use the 10000 row cap.');
-$shelfSmallSql = preg_replace('/LIMIT 10000/', 'LIMIT 6', $definitions['shelf-list-by-location']['sql_template']);
-$shelfSmall = locationFixtureAssertReport($pdo, $shelfReport, $shelfInputs, $shelfColumns, $shelfRows, $shelfSmallSql);
-locationFixtureAssert(preg_match('/\nLIMIT 6$/', $shelfSmall['sql']) === 1, 'A small Shelf List table and CSV cap retains the tied and NULL shelving rows in exact order.');
+foreach ([
+    [1, [$shelfRows[0]], 'limit one selects SL-A1 ahead of the tied SL-A2 row'],
+    [2, array_slice($shelfRows, 0, 2), 'limit two ends within the tied A shelving and call-number rows'],
+    [5, array_slice($shelfRows, 0, 5), 'limit five excludes the NULL-shelving SL-NULL row'],
+] as $shelfLimitCase) {
+    $shelfLimitSql = preg_replace('/LIMIT 10000/', 'LIMIT ' . $shelfLimitCase[0], $definitions['shelf-list-by-location']['sql_template']);
+    $limitedShelf = locationFixtureAssertReport($pdo, $shelfReport, $shelfInputs, $shelfColumns, $shelfLimitCase[1], $shelfLimitSql);
+    locationFixtureAssert(preg_match('/\nLIMIT ' . $shelfLimitCase[0] . '$/', $limitedShelf['sql']) === 1, 'Shelf List ' . $shelfLimitCase[2] . ' in table and export.');
+}
 locationFixtureAssertReport($pdo, $shelfReport, ['college' => '__all__', 'location' => $locationSmithAlpha, 'itemStatus' => '', 'includeSuppressed' => 'no'], $shelfColumns, $shelfRows);
 locationFixtureAssertReport($pdo, $shelfReport, ['college' => $collegeFive, 'location' => $locationSmithAlpha, 'itemStatus' => '', 'includeSuppressed' => 'no'], $shelfColumns, []);
 locationFixtureAssertReport($pdo, $shelfReport, ['college' => $collegeStale, 'location' => $locationSmithAlpha, 'itemStatus' => '', 'includeSuppressed' => 'no'], $shelfColumns, []);
-$shelfWithSuppressed = array_slice($shelfRows, 0, 4);
+$staleShelfRow = ['STALE 1', NULL, '1', 'STALE-001', 'Temporary fixture STALE-001', 'Missing', 'Book', NULL, 'it-stale-001'];
+locationFixtureAssertReport($pdo, $shelfReport, ['college' => '__all__', 'location' => $locationStale, 'itemStatus' => '', 'includeSuppressed' => 'no'], $shelfColumns, [$staleShelfRow]);
+locationFixtureAssertReport($pdo, $shelfReport, ['college' => $collegeStale, 'location' => $locationStale, 'itemStatus' => '', 'includeSuppressed' => 'no'], $shelfColumns, []);
+$shelfWithSuppressed = array_slice($shelfRows, 0, 6);
 $shelfWithSuppressed[] = ['A', NULL, 'C-6', 'SL-SUP', 'Shelf fixture SL-SUP', 'Available', 'Book', NULL, 'it-shelf-sup'];
-$shelfWithSuppressed[] = $shelfRows[4];
-$shelfWithSuppressed[] = $shelfRows[5];
+$shelfWithSuppressed[] = $shelfRows[6];
+$shelfWithSuppressed[] = $shelfRows[7];
 locationFixtureAssertReport($pdo, $shelfReport, ['college' => $collegeSmith, 'location' => $locationSmithAlpha, 'itemStatus' => '', 'includeSuppressed' => 'yes'], $shelfColumns, $shelfWithSuppressed);
 locationFixtureAssertReport($pdo, $shelfReport, ['college' => $collegeSmith, 'location' => $locationSmithAlpha, 'itemStatus' => 'Future', 'includeSuppressed' => 'yes'], $shelfColumns, []);
+locationFixtureAssertReport($pdo, $shelfReport, ['college' => $collegeSmith, 'location' => $locationSmithAlpha, 'itemStatus' => 'Missing', 'includeSuppressed' => ''], $shelfColumns, [$shelfRows[0], $shelfRows[7]]);
 
 foreach ($statusNames as $index => $status) {
     $statusNumber = $index + 1;
@@ -301,37 +321,60 @@ locationFixtureSame(21, count($statusAny['rows']), 'The optional blank item stat
 
 $temporaryColumns = ['Barcode', 'Title', 'Call number', 'Permanent location', 'Temporary location', 'Effective location', 'Status', 'Last updated'];
 $temporarySmithRows = [
+    ['NULL-001', 'Temporary fixture NULL-001', NULL, 'Alpha Stacks', 'Alpha Stacks', 'Alpha Stacks', NULL, '2026-01-08'],
     ['TMP-001', 'Temporary fixture TMP-001', 'T 1', 'Alpha Stacks', 'Alpha Stacks', 'Alpha Stacks', 'Checked out', '2026-01-01'],
     ['TMP-002', 'Temporary fixture TMP-002', 'T 2', 'Alpha Stacks', 'Beta Stacks', 'Beta Stacks', 'Missing', NULL],
+    ['TMP-007', 'Temporary fixture TMP-007', 'T 7', 'Alpha Stacks', 'Beta Stacks', 'Suppressed Only', 'Available', '2026-04-01'],
 ];
 locationFixtureAssertReport($pdo, $temporaryReport, ['college' => $collegeSmith, 'library' => $librarySmith, 'includeSuppressed' => ''], $temporaryColumns, $temporarySmithRows);
+locationFixtureAssertReport($pdo, $temporaryReport, ['college' => $collegeSmith, 'library' => '', 'includeSuppressed' => ''], $temporaryColumns, $temporarySmithRows);
 locationFixtureAssertReport($pdo, $temporaryReport, ['college' => '__all__', 'library' => $librarySmith, 'includeSuppressed' => 'no'], $temporaryColumns, $temporarySmithRows);
-locationFixtureAssertReport($pdo, $temporaryReport, ['college' => $collegeFive, 'library' => $librarySmith, 'includeSuppressed' => 'no'], $temporaryColumns, []);
 $temporaryFiveRows = [
     ['TMP-005', 'Temporary fixture TMP-005', 'T 5', 'Alpha Stacks', 'Alpha Stacks', 'Alpha Stacks', 'Available', '2026-03-04'],
 ];
+locationFixtureAssertReport($pdo, $temporaryReport, ['college' => $collegeFive, 'library' => '', 'includeSuppressed' => 'no'], $temporaryColumns, $temporaryFiveRows);
 locationFixtureAssertReport($pdo, $temporaryReport, ['college' => '__all__', 'library' => $libraryFive, 'includeSuppressed' => 'no'], $temporaryColumns, $temporaryFiveRows);
 $temporaryWithSuppressed = [
     ['TMP-003', 'Temporary fixture TMP-003', 'T 3', 'Alpha Stacks', 'Alpha Stacks', 'Alpha Stacks', 'Available', '2026-03-04'],
-    $temporarySmithRows[0], $temporarySmithRows[1],
+    $temporarySmithRows[0], $temporarySmithRows[1], $temporarySmithRows[2], $temporarySmithRows[3],
 ];
 locationFixtureAssertReport($pdo, $temporaryReport, ['college' => $collegeSmith, 'library' => $librarySmith, 'includeSuppressed' => 'yes'], $temporaryColumns, $temporaryWithSuppressed);
+$temporaryStaleRow = ['STALE-001', 'Temporary fixture STALE-001', 'STALE 1', 'Stale Lookup', 'Beta Stacks', 'Stale Lookup', 'Missing', NULL];
 $temporaryAllRows = [
-    $temporaryFiveRows[0], $temporarySmithRows[0], $temporarySmithRows[1],
-    ['TMP-006', 'Temporary fixture TMP-006', 'T 6', '(none)', '(none)', '(none)', 'Missing', NULL],
+    $temporarySmithRows[0], $temporaryFiveRows[0], $temporarySmithRows[1], $temporarySmithRows[2], $temporarySmithRows[3],
+    $temporaryStaleRow,
+    ['TMP-006', NULL, 'T 6', '(none)', '(none)', '(none)', 'Missing', NULL],
 ];
 locationFixtureAssertReport($pdo, $temporaryReport, ['college' => '__all__', 'library' => '', 'includeSuppressed' => 'no'], $temporaryColumns, $temporaryAllRows);
+locationFixtureAssertReport($pdo, $temporaryReport, ['college' => $collegeStale, 'library' => '', 'includeSuppressed' => 'no'], $temporaryColumns, []);
+locationFixtureAssertReport($pdo, $temporaryReport, ['college' => '__all__', 'library' => $libraryStale, 'includeSuppressed' => 'no'], $temporaryColumns, []);
+$temporarySmallSql = preg_replace('/LIMIT 10000$/', 'LIMIT 3', $definitions['items-in-temporary-location']['sql_template']);
+$temporarySmallRows = [
+    $temporaryWithSuppressed[0], $temporaryWithSuppressed[1], $temporaryFiveRows[0],
+];
+$temporarySmall = locationFixtureAssertReport(
+    $pdo,
+    $temporaryReport,
+    ['college' => '__all__', 'library' => '', 'includeSuppressed' => 'yes'],
+    $temporaryColumns,
+    $temporarySmallRows,
+    $temporarySmallSql
+);
+locationFixtureAssert(preg_match('/\nLIMIT 3$/', $temporarySmall['sql']) === 1, 'A small Temporary Location limit applies to the table and export in exact order.');
 
 $directoryColumns = ['College', 'Library', 'Location name', 'Code', 'Discovery display name', 'Active', 'Items'];
 $directoryAllRows = [
     ['Five Colleges', 'Neilson Library', 'Alpha Stacks', 'ALPHA-FC', 'FC Alpha', '(unknown)', '2'],
-    ['Smith College', 'Neilson Library', 'Alpha Stacks', 'ALPHA-SC', 'SC Alpha', 'Yes', '7'],
+    ['Smith College', 'Neilson Library', 'Alpha Stacks', 'ALPHA-SC', 'SC Alpha', 'Yes', '9'],
     ['Smith College', 'Neilson Library', 'Beta Stacks', 'BETA', 'SC Beta', 'No', '2'],
     ['Smith College', 'Neilson Library', 'Empty Room', 'EMPTY', 'Empty Room', 'Yes', '0'],
     ['Smith College', 'Neilson Library', 'Statuses', 'STATUSES', 'Statuses', 'Yes', '21'],
-    ['Smith College', 'Neilson Library', 'Suppressed Only', 'SUPP', 'Suppressed Only', 'No', '1'],
+    ['Smith College', 'Neilson Library', 'Suppressed Only', 'SUPP', 'Suppressed Only', 'No', '2'],
     ['Smith College', 'Neilson Library', 'Unknown State', 'UNKNOWN', 'Unknown State', '(unknown)', '1'],
-    ['(none)', '(none)', 'Orphan Shelf', '(none)', '(none)', '(unknown)', '0'],
+    ['ZZ Campus', 'ZZ Library', 'Zeta Shelf', 'ZETA', 'Zeta Shelf', 'Yes', '0'],
+    ['ZZ Campus', 'ZZ Library', '(none)', 'NULL-NAME', NULL, 'Yes', '0'],
+    ['(none)', '(none)', 'Orphan Shelf', NULL, NULL, '(unknown)', '0'],
+    ['(none)', '(none)', 'Stale Lookup', 'STALE', 'Stale', 'Yes', '1'],
 ];
 locationFixtureAssertReport($pdo, $directoryReport, ['college' => '__all__', 'active' => ''], $directoryColumns, $directoryAllRows);
 locationFixtureAssertReport($pdo, $directoryReport, ['college' => $collegeSmith, 'active' => 'all'], $directoryColumns, array_slice($directoryAllRows, 1, 6));
@@ -340,14 +383,18 @@ locationFixtureAssertReport($pdo, $directoryReport, ['college' => $collegeSmith,
     $directoryAllRows[2], $directoryAllRows[5],
 ]);
 locationFixtureAssertReport($pdo, $directoryReport, ['college' => $collegeFive, 'active' => 'all'], $directoryColumns, [$directoryAllRows[0]]);
+locationFixtureAssertReport($pdo, $directoryReport, ['college' => $collegeZz, 'active' => 'all'], $directoryColumns, [$directoryAllRows[7], $directoryAllRows[8]]);
 locationFixtureAssertReport($pdo, $directoryReport, ['college' => $collegeStale, 'active' => 'all'], $directoryColumns, []);
+locationFixtureAssertReport($pdo, $directoryReport, ['college' => '__all__', 'active' => 'yes'], $directoryColumns, [
+    $directoryAllRows[1], $directoryAllRows[3], $directoryAllRows[4], $directoryAllRows[7], $directoryAllRows[8], $directoryAllRows[10],
+]);
 
 $directorySmith = locationFixtureRun($pdo, $directoryReport, ['college' => $collegeSmith, 'active' => 'all']);
 $smithItems = 0;
 foreach ($directorySmith['rows'] as $row) {
     $smithItems += (int)$row[6];
 }
-locationFixtureSame(32, $smithItems, 'Smith Directory counts include the suppressed-only item and every item at effective locations.');
+locationFixtureSame(35, $smithItems, 'Smith Directory counts include the suppressed-only item and every item at effective locations.');
 $directorySmallSql = preg_replace('/LIMIT 10000$/', 'LIMIT 2', $definitions['location-directory']['sql_template']);
 $directorySmallRows = array_slice($directoryAllRows, 0, 2);
 $directorySmall = locationFixtureAssertReport($pdo, $directoryReport, ['college' => '__all__', 'active' => 'all'], $directoryColumns, $directorySmallRows, $directorySmallSql);

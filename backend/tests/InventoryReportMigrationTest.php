@@ -568,6 +568,11 @@ inventoryReportAssert(
         && strpos($shelfPicked[1], 'ORDER BY item.effective_shelving_order NULLS LAST,') !== false
         && strpos($shelfPicked[1], 'item.effective_call_number_components__call_number NULLS LAST') !== false
         && strpos($shelfPicked[1], 'item.id') !== false
+        && strpos($shelfPicked[1], 'item.*') === false
+        && strpos($shelfPicked[1], 'item.holdings_record_id') !== false
+        && strpos($shelfPicked[1], 'item.material_type_id') !== false
+        && strpos($shelfPicked[1], 'item.status__name') !== false
+        && substr_count($shelfSql, 'params') === 2
         && preg_match('/\n  LIMIT 10000\s*$/', $shelfPicked[1]) === 1
         && strpos($shelfPicked[1], 'holdings_record__t') === false
         && strpos($shelfPicked[1], 'instance__t') === false
@@ -575,13 +580,27 @@ inventoryReportAssert(
     'The shelf list selects and orders its item-only top-N before joining title or material lookups.'
 );
 inventoryReportAssert(
+    preg_match('/SELECT ([\s\S]*?)\n  FROM inventory\.item__t/', $shelfPicked[1], $shelfProjection) === 1
+        && preg_replace('/\s+/', ' ', trim($shelfProjection[1])) === 'item.id, item.holdings_record_id, item.material_type_id, item.effective_call_number_components__call_number, item.volume, item.enumeration, item.copy_number, item.barcode, item.status__name, item.last_check_in__date_time, item.hrid, item.effective_shelving_order',
+    'The Shelf List top-N projects only the item columns consumed by its outer query.'
+);
+inventoryReportAssert(
     preg_match('/counts AS \(([\s\S]*?)\)\s*SELECT/', $directorySql, $directoryCounts) === 1
         && strpos($directoryCounts[1], 'FROM inventory.item__t AS item') !== false
+        && strpos($directoryCounts[1], 'COUNT(*) AS item_count') !== false
+        && strpos($directoryCounts[1], 'COUNT(DISTINCT') === false
         && strpos($directoryCounts[1], 'GROUP BY item.effective_location_id') !== false
         && strpos($directoryCounts[1], 'JOIN') === false,
     'The Directory item count groups the item table before lookup joins and has no join in its item scan.'
 );
 inventoryReportAssert(strpos($directorySql, 'LEFT JOIN counts ON counts.location_id = location.id') !== false, 'The Directory keeps zero-item locations through a left join to pre-aggregated counts.');
+inventoryReportAssert(
+    strpos($directorySql, 'location.code AS "Code"') !== false
+        && strpos($directorySql, 'location.discovery_display_name AS "Discovery display name"') !== false
+        && strpos($directorySql, 'COALESCE(location.code') === false
+        && strpos($directorySql, 'COALESCE(location.discovery_display_name') === false,
+    'The Directory returns nullable location code and discovery display name values unchanged.'
+);
 inventoryReportAssert(strpos($temporarySql, 'COALESCE(item.permanent_location_id, holdings.permanent_location_id)') !== false, 'Temporary report filters by the item home location with holdings fallback.');
 inventoryReportAssert(strpos($temporarySql, 'item.temporary_location_id IS NOT NULL') !== false, 'Temporary report requires an item-level temporary location.');
 
@@ -674,7 +693,9 @@ foreach ($definitions079 as $slug => $reportDefinition) {
     $report->default_limit = $reportDefinition['default_limit'];
     $sampleInputs = ['college' => '__all__'];
     foreach ($parameters as $parameter) {
-        if ($parameter['name'] === 'location') {
+        if ($parameter['name'] === 'college') {
+            continue;
+        } elseif ($parameter['name'] === 'location') {
             $sampleInputs['location'] = '30000000-0000-4000-8000-000000000001';
         } elseif (array_key_exists('default', $parameter)) {
             $sampleInputs[$parameter['name']] = '';
@@ -683,6 +704,7 @@ foreach ($definitions079 as $slug => $reportDefinition) {
         }
     }
     $bound = $report->bindParams($sampleInputs);
+    inventoryReportAssertSame('__all__', $bound['params'][':college'], $slug . ' keeps College bound to All colleges while filling other inputs.');
     app\services\LdpSqlPolicyService::validate($bound['sql']);
     $policyJob = new Rpt045QueryJob();
     $policyJob->metadata = null;
@@ -751,12 +773,22 @@ foreach ($expected079Slugs as $missingSlug) {
 }
 
 $migration079Directory = inventoryReportTemporaryMigrationDirectory([$migration079Path]);
+$checksum079 = hash_file('sha256', $migration079Path);
+$assert079Ledger = function (array $ledger, string $message) use ($checksum079): void {
+    $rows = array_values(array_filter($ledger, function ($row) {
+        return $row['filename'] === '079_location_reports.sql';
+    }));
+    inventoryReportAssertSame(1, count($rows), $message . ' Exactly one 079 ledger row exists.');
+    inventoryReportAssertSame($checksum079, $rows[0]['checksum'], $message . ' The ledger row has the migration checksum.');
+};
+$recorded079Ledger = null;
 try {
     $complete079BaselineDb = new Rpt045MigrationDatabase($currentReport);
     $complete079BaselineDb->currentReports = $complete079Reports;
     $complete079Baseline = app\services\MigrationService::run($complete079BaselineDb, $migration079Directory, false);
     inventoryReportAssertSame(['079_location_reports.sql'], $complete079Baseline['baselined'], 'An empty-ledger run baselines 079 when all mapped slugs exist.');
     inventoryReportAssertSame([], $complete079BaselineDb->executed, 'A complete empty-ledger 079 baseline executes no inserts.');
+    $assert079Ledger($complete079BaselineDb->ledger, 'A complete empty-ledger 079 baseline records one row with the migration checksum.');
 
     $ordinaryComplete079Db = new Rpt045MigrationDatabase($currentReport);
     $ordinaryComplete079Db->currentReports = $complete079Reports;
@@ -764,6 +796,7 @@ try {
     $ordinaryComplete079 = app\services\MigrationService::run($ordinaryComplete079Db, $migration079Directory, false);
     inventoryReportAssertSame(['079_location_reports.sql'], $ordinaryComplete079['baselined'], 'An ordinary-ledger run baselines a complete 079.');
     inventoryReportAssertSame([], $ordinaryComplete079Db->executed, 'A complete ordinary-ledger 079 baseline executes no inserts.');
+    $assert079Ledger($ordinaryComplete079Db->ledger, 'A complete ordinary-ledger 079 baseline records one row with the migration checksum.');
 
     foreach ($expected079Slugs as $missingSlug) {
         $incompleteReports = array_diff_key($complete079Reports, [$missingSlug => true]);
@@ -772,6 +805,7 @@ try {
         $emptyLedgerRun = app\services\MigrationService::run($emptyLedgerDb, $migration079Directory, false);
         inventoryReportAssertSame(['079_location_reports.sql'], $emptyLedgerRun['applied'], 'An empty-ledger run applies 079 when ' . $missingSlug . ' is the missing slug.');
         inventoryReportAssertSame(app\services\MigrationService::splitSqlStatements($migration079), $emptyLedgerDb->executed, 'The empty-ledger run executes all three guarded inserts when ' . $missingSlug . ' is missing.');
+        $assert079Ledger($emptyLedgerDb->ledger, 'An empty-ledger application with ' . $missingSlug . ' missing records one 079 checksum row.');
 
         $ordinaryLedgerDb = new Rpt045MigrationDatabase($currentReport);
         $ordinaryLedgerDb->currentReports = $incompleteReports;
@@ -779,10 +813,14 @@ try {
         $ordinaryLedgerRun = app\services\MigrationService::run($ordinaryLedgerDb, $migration079Directory, false);
         inventoryReportAssertSame(['079_location_reports.sql'], $ordinaryLedgerRun['applied'], 'An ordinary-ledger run applies 079 when ' . $missingSlug . ' is the missing slug.');
         inventoryReportAssertSame(app\services\MigrationService::splitSqlStatements($migration079), $ordinaryLedgerDb->executed, 'The ordinary-ledger run executes all three guarded inserts when ' . $missingSlug . ' is missing.');
+        $assert079Ledger($ordinaryLedgerDb->ledger, 'An ordinary-ledger application with ' . $missingSlug . ' missing records one 079 checksum row.');
+        if ($recorded079Ledger === null) {
+            $recorded079Ledger = $ordinaryLedgerDb->ledger;
+        }
     }
 
     $recorded079Db = new Rpt045MigrationDatabase($currentReport);
-    $recorded079Db->ledger = [['filename' => '079_location_reports.sql', 'checksum' => hash_file('sha256', $migration079Path)]];
+    $recorded079Db->ledger = $recorded079Ledger;
     $recorded079 = app\services\MigrationService::run($recorded079Db, $migration079Directory, false);
     inventoryReportAssertSame(['079_location_reports.sql'], $recorded079['skipped'], 'A recorded 079 stays skipped after a report deletion.');
     inventoryReportAssertSame([], $recorded079Db->executed, 'A recorded 079 does not refill deleted report rows.');
@@ -1056,7 +1094,7 @@ foreach ($configuredEngines as $label => $config) {
         ] as $insertedReport) {
             $slug = $insertedReport[0];
             $row = $insertedReport[1];
-            foreach (['name', 'description', 'help_text', 'sql_template'] as $field) {
+            foreach (['name', 'description', 'help_text', 'category', 'sql_template', 'data_source', 'created_by'] as $field) {
                 inventoryReportEngineAssert($row[$field] === $definitions079[$slug][$field], $label . ' stores canonical 079 ' . $field . ' for ' . $slug . '.');
             }
             $storedParameters = is_string($row['parameters']) ? json_decode($row['parameters'], true) : $row['parameters'];
@@ -1076,6 +1114,44 @@ foreach ($configuredEngines as $label => $config) {
         inventoryReportEngineAssert($temporaryInsertedSecond === $temporaryInsertedFirst, $label . ' leaves the new 079 Temporary Location row unchanged on rerun.');
         inventoryReportEngineAssert(app\services\InventoryReportMigrationRecognitionService::migrationAppearsApplied($appDb, '079_location_reports.sql'), $label . ' recognizes all three 079 slugs.');
         fwrite(STDOUT, "PASS: RPT-047 {$label} ({$version}) guarded sibling inserts and idempotence\n");
+
+        $editedShelfReport = [
+            'slug' => 'shelf-list-by-location', 'name' => 'Owner edited shelf title', 'description' => 'Edited shelf description',
+            'help_text' => 'Edited shelf help', 'category' => 'other', 'sql_template' => 'SELECT 654', 'parameters' => '[]',
+            'data_source' => 'folio', 'default_limit' => 33, 'is_active' => 0, 'created_by' => 'ai',
+            'created_at' => '2026-07-08 09:10:11', 'updated_at' => '2026-08-09 10:11:12',
+        ];
+        $appDb->createCommand()->update('report_templates', $editedShelfReport, ['slug' => 'shelf-list-by-location'])->execute();
+        $shelfExistingBeforeReverse = $appDb->createCommand('SELECT * FROM report_templates WHERE slug = :slug', [':slug' => 'shelf-list-by-location'])->queryOne();
+        $temporaryExistingBeforeReverse = $appDb->createCommand('SELECT * FROM report_templates WHERE slug = :slug', [':slug' => 'items-in-temporary-location'])->queryOne();
+        $appDb->createCommand('DELETE FROM report_templates WHERE slug = :slug', [':slug' => 'location-directory'])->execute();
+        app\services\MigrationService::executeMigrationFile($appDb, $migration079File);
+        $shelfExistingAfterFirstReverse = $appDb->createCommand('SELECT * FROM report_templates WHERE slug = :slug', [':slug' => 'shelf-list-by-location'])->queryOne();
+        $temporaryExistingAfterFirstReverse = $appDb->createCommand('SELECT * FROM report_templates WHERE slug = :slug', [':slug' => 'items-in-temporary-location'])->queryOne();
+        $directoryInsertedFirst = $appDb->createCommand('SELECT * FROM report_templates WHERE slug = :slug', [':slug' => 'location-directory'])->queryOne();
+        inventoryReportEngineAssert($shelfExistingAfterFirstReverse === $shelfExistingBeforeReverse, $label . ' preserves the edited Shelf List sibling and updated_at in the reverse partial install.');
+        inventoryReportEngineAssert($temporaryExistingAfterFirstReverse === $temporaryExistingBeforeReverse, $label . ' preserves the existing Temporary Location sibling in the reverse partial install.');
+        inventoryReportEngineAssert($shelfExistingAfterFirstReverse['updated_at'] === '2026-08-09 10:11:12', $label . ' leaves the reverse partial install Shelf List updated_at unchanged.');
+        inventoryReportEngineAssert(is_array($directoryInsertedFirst), $label . ' inserts the missing Location Directory sibling in the reverse partial install.');
+        foreach (['name', 'description', 'help_text', 'category', 'sql_template', 'data_source', 'created_by'] as $field) {
+            inventoryReportEngineAssert($directoryInsertedFirst[$field] === $definitions079['location-directory'][$field], $label . ' stores canonical reverse 079 ' . $field . '.');
+        }
+        $storedDirectoryParameters = is_string($directoryInsertedFirst['parameters']) ? json_decode($directoryInsertedFirst['parameters'], true) : $directoryInsertedFirst['parameters'];
+        inventoryReportEngineAssert(
+            inventoryReportNormalizeJsonValue($storedDirectoryParameters)
+                === inventoryReportNormalizeJsonValue(json_decode($definitions079['location-directory']['parameters'], true)),
+            $label . ' stores canonical reverse 079 Directory parameters.'
+        );
+        inventoryReportEngineAssert((int)$directoryInsertedFirst['default_limit'] === 10000 && (int)$directoryInsertedFirst['is_active'] === 1, $label . ' inserts the reverse 079 Directory cap and active state.');
+
+        app\services\MigrationService::executeMigrationFile($appDb, $migration079File);
+        $shelfExistingAfterSecondReverse = $appDb->createCommand('SELECT * FROM report_templates WHERE slug = :slug', [':slug' => 'shelf-list-by-location'])->queryOne();
+        $temporaryExistingAfterSecondReverse = $appDb->createCommand('SELECT * FROM report_templates WHERE slug = :slug', [':slug' => 'items-in-temporary-location'])->queryOne();
+        $directoryInsertedSecond = $appDb->createCommand('SELECT * FROM report_templates WHERE slug = :slug', [':slug' => 'location-directory'])->queryOne();
+        inventoryReportEngineAssert($shelfExistingAfterSecondReverse === $shelfExistingBeforeReverse, $label . ' preserves the edited reverse 079 sibling and updated_at on rerun.');
+        inventoryReportEngineAssert($temporaryExistingAfterSecondReverse === $temporaryExistingBeforeReverse, $label . ' preserves the existing Temporary Location sibling on rerun.');
+        inventoryReportEngineAssert($directoryInsertedSecond === $directoryInsertedFirst, $label . ' leaves the reverse 079 Directory insertion unchanged on rerun.');
+        fwrite(STDOUT, "PASS: RPT-047 {$label} ({$version}) reverse partial install and idempotence\n");
     } catch (Throwable $exception) {
         $engineFailures[] = $label . ': ' . $exception->getMessage();
     } finally {

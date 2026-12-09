@@ -14,7 +14,18 @@ SELECT
          CAST(:includeSuppressed AS text) AS include_suppressed
 ),
 picked AS (
-  SELECT item.*
+  SELECT item.id,
+         item.holdings_record_id,
+         item.material_type_id,
+         item.effective_call_number_components__call_number,
+         item.volume,
+         item.enumeration,
+         item.copy_number,
+         item.barcode,
+         item.status__name,
+         item.last_check_in__date_time,
+         item.hrid,
+         item.effective_shelving_order
   FROM inventory.item__t AS item
   CROSS JOIN params AS p
   WHERE item.effective_location_id IN (
@@ -41,7 +52,6 @@ SELECT item.effective_call_number_components__call_number AS "Call number",
        (item.last_check_in__date_time AT TIME ZONE ''America/New_York'')::date AS "Last check-in",
        item.hrid AS "Item HRID"
 FROM picked AS item
-CROSS JOIN params AS p
 LEFT JOIN inventory.holdings_record__t AS holdings ON holdings.id = item.holdings_record_id
 LEFT JOIN inventory.instance__t AS instance ON instance.id = holdings.instance_id
 LEFT JOIN inventory.material_type__t AS material_type ON material_type.id = item.material_type_id
@@ -125,8 +135,8 @@ counts AS (
 SELECT COALESCE(campus.name, ''(none)'') AS "College",
        COALESCE(library.name, ''(none)'') AS "Library",
        COALESCE(location.name, ''(none)'') AS "Location name",
-       COALESCE(location.code, ''(none)'') AS "Code",
-       COALESCE(location.discovery_display_name, ''(none)'') AS "Discovery display name",
+       location.code AS "Code",
+       location.discovery_display_name AS "Discovery display name",
        CASE WHEN location.is_active IS TRUE THEN ''Yes''
             WHEN location.is_active IS FALSE THEN ''No''
             ELSE ''(unknown)'' END AS "Active",
