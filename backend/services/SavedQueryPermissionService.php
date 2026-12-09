@@ -7,8 +7,13 @@ class SavedQueryPermissionService
 {
     public static function forRow(array $row, $callerId, bool $isAdmin): array
     {
-        $ownerId = filter_var($row['user_id'] ?? null, FILTER_VALIDATE_INT);
-        $callerId = filter_var($callerId, FILTER_VALIDATE_INT);
+        $rawOwnerId = $row['user_id'] ?? null;
+        $ownerId = is_int($rawOwnerId) || is_string($rawOwnerId)
+            ? filter_var($rawOwnerId, FILTER_VALIDATE_INT)
+            : false;
+        $callerId = is_int($callerId) || is_string($callerId)
+            ? filter_var($callerId, FILTER_VALIDATE_INT)
+            : false;
         $isOwner = $ownerId !== false && $ownerId > 0
             && $callerId !== false && $callerId > 0
             && $ownerId === $callerId;

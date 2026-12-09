@@ -111,6 +111,7 @@ if ($devProbe) {
     $db->createCommand()->insert('user_dashboard_widgets', ['user_id' => 1, 'widget_template_id' => 99, 'saved_query_id' => $widgetQuery])->execute();
     savedOwnershipCall('actionDashboardWidgetRemove', [99]);
     savedOwnershipAssert(savedOwnershipCount('saved_queries', $widgetQuery) === 0, 'Dev widget removal must delete a global query.');
+    savedOwnershipAssert((int)$db->createCommand('SELECT COUNT(*) FROM user_dashboard_widgets WHERE widget_template_id = 99')->queryScalar() === 0, 'Dev widget removal must remove its membership.');
     Yii::$app->user->setIdentity(null);
     $guestQuery = savedOwnershipAddQuery(2);
     savedOwnershipCall('actionSavedPin', [$guestQuery]);
@@ -127,11 +128,18 @@ $ownGlobal = savedOwnershipAddQuery(1, 1);
 $ownerless = savedOwnershipAddQuery(null);
 savedOwnershipCall('actionSavedPin', [$own]);
 savedOwnershipAssert((int)SavedQuery::findOne($own)->is_pinned === 1, 'Owner pin must toggle the row.');
-savedOwnershipCall('actionSavedPin', [$ownGlobal]);
+savedOwnershipFlags(savedOwnershipCall('actionSavedPin', [$ownGlobal]), true, false, 'owner global pin');
 savedOwnershipAssert((int)SavedQuery::findOne($ownGlobal)->is_pinned === 1 && (int)SavedQuery::findOne($ownGlobal)->is_global === 1, 'Owner pin on a global row must change only is_pinned.');
 savedOwnershipIdentity(2);
 $globalDashboard = savedOwnershipCall('actionDashboard');
 savedOwnershipAssert(in_array($ownGlobal, array_column($globalDashboard['items'], 'id'), true), 'An owner’s global-row pin must leave it visible to other users.');
+savedOwnershipIdentity(1);
+$ownerGlobalUnpin = savedOwnershipCall('actionSavedPin', [$ownGlobal]);
+savedOwnershipAssert((int)SavedQuery::findOne($ownGlobal)->is_pinned === 0 && (int)SavedQuery::findOne($ownGlobal)->is_global === 1, 'Owner may unpin a global row without changing its global state.');
+savedOwnershipFlags($ownerGlobalUnpin, true, false, 'owner global unpin');
+savedOwnershipIdentity(2);
+$globalDashboardAfterUnpin = savedOwnershipCall('actionDashboard');
+savedOwnershipAssert(in_array($ownGlobal, array_column($globalDashboardAfterUnpin['items'], 'id'), true), 'Unpinning a global row must not remove it from other users’ Dashboards.');
 savedOwnershipIdentity(1);
 foreach ([$other, $ownerless] as $deniedPin) {
     $result = savedOwnershipCall('actionSavedPin', [$deniedPin]);
@@ -217,7 +225,11 @@ savedOwnershipFlags(savedOwnershipCall('actionSavedPin', [$flagsOwn]), true, tru
 foreach (savedOwnershipCall('actionSavedPinned') as $item) {
     if ($item['id'] === $flagsOther) savedOwnershipFlags($item, false, false, 'pinned other');
 }
-savedOwnershipFlags(savedOwnershipCall('actionSave', [], ['name' => 'New synthetic query', 'queryDefinition' => []]), true, true, 'save owner');
+$ordinarySave = savedOwnershipCall('actionSave', [], ['name' => 'New synthetic query', 'queryDefinition' => []]);
+savedOwnershipFlags($ordinarySave, true, true, 'save owner');
+foreach (['user_id', 'userId', 'ownerId'] as $userIdField) {
+    savedOwnershipAssert(!array_key_exists($userIdField, $ordinarySave), 'Ordinary save response must not expose a user id.');
+}
 foreach ([[$flagsOwn, 0], [$flagsGlobal, 1]] as $pref) {
     $db->createCommand()->insert('user_dashboard_prefs', ['user_id' => 1, 'saved_query_id' => $pref[0], 'position' => 0, 'hidden' => $pref[1], 'display_type' => 'table'])->execute();
 }
@@ -244,7 +256,7 @@ $otherDashboard = savedOwnershipCall('actionDashboard');
 savedOwnershipAssert(in_array($widgetGlobal, array_column($otherDashboard['items'], 'id'), true), 'A kept global query must remain on another user’s Dashboard.');
 savedOwnershipIdentity(9, 'admin');
 savedOwnershipCall('actionDashboardWidgetRemove', [13]);
-savedOwnershipAssert(savedOwnershipCount('saved_queries', $widgetAdminGlobal) === 0, 'Admin removal must delete an owned global widget query.');
+savedOwnershipAssert(savedOwnershipCount('saved_queries', $widgetAdminGlobal) === 0 && (int)$db->createCommand('SELECT COUNT(*) FROM user_dashboard_widgets WHERE widget_template_id = 13')->queryScalar() === 0, 'Admin removal must delete a foreign global query and its membership.');
 
 $lookupCounts = [];
 foreach ([1, 30] as $rowCount) {

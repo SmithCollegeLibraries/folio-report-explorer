@@ -9,6 +9,29 @@ use yii\db\Expression;
 /** Writes permission-checked saved-query changes and per-user dashboard preferences. */
 class SavedQueryMutationService
 {
+    public static function togglePinIfAllowed(SavedQuery $query, array $permissionContext)
+    {
+        $permissions = SavedQueryPermissionService::forRow(
+            $query->getAttributes(),
+            $permissionContext['userId'],
+            $permissionContext['isAdmin']
+        );
+        if (!$permissions['canEdit']) return false;
+        $isPinned = $query->is_pinned ? 0 : 1;
+        if ($permissionContext['isAdmin']) {
+            $query->is_pinned = $isPinned;
+            $query->save(false);
+            return true;
+        }
+        $updated = Yii::$app->db->createCommand(
+            'UPDATE saved_queries SET is_pinned = :pinned WHERE id = :id AND user_id = :uid',
+            [':pinned' => $isPinned, ':id' => (int)$query->id, ':uid' => (int)$permissionContext['userId']]
+        )->execute();
+        if (!$updated) return false;
+        $query->is_pinned = $isPinned;
+        return true;
+    }
+
     public static function deleteIfAllowed(SavedQuery $query, array $permissionContext)
     {
         $permissions = SavedQueryPermissionService::forRow(

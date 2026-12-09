@@ -18,6 +18,13 @@ $cases = [
     ['empty caller', ['user_id' => 7], '', false, false, false],
     ['zero caller', ['user_id' => 7], 0, false, false, false],
     ['nonnumeric caller', ['user_id' => 7], 'unknown', false, false, false],
+    ['boolean owner is not user one', ['user_id' => true], 1, false, false, false],
+    ['boolean caller is not user one', ['user_id' => 1], true, false, false, false],
+    ['float owner', ['user_id' => 1.0], 1, false, false, false],
+    ['float caller', ['user_id' => 1], 1.0, false, false, false],
+    ['zero owner and caller', ['user_id' => 0], 0, false, false, false],
+    ['empty owner and zero caller', ['user_id' => ''], 0, false, false, false],
+    ['negative owner and caller', ['user_id' => -1], -1, false, false, false],
 ];
 
 $failed = 0;

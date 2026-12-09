@@ -88,7 +88,7 @@ class FolioQueryController extends Controller
     use PersistedAdminAccessTrait;
 
     private const QUERY_JOB_NAME_MAX_LENGTH = 240;
-    private $savedPermissionContext, $savedPermissionCacheKey, $savedPermissionContextDispatched = false;
+    private $savedPermissionContext, $savedPermissionCacheKey;
 
     /**
      * @inheritdoc
@@ -180,7 +180,6 @@ class FolioQueryController extends Controller
     public function beforeAction($action)
     {
         $this->savedPermissionContext = $this->savedPermissionCacheKey = null;
-        $this->savedPermissionContextDispatched = true;
         Yii::$app->response->format = Response::FORMAT_JSON;
         return parent::beforeAction($action);
     }
@@ -228,9 +227,6 @@ class FolioQueryController extends Controller
 
     private function savedPermissionContext()
     {
-        if ($this->savedPermissionContextDispatched && $this->savedPermissionContext !== null) {
-            return $this->savedPermissionContext;
-        }
         $userId = $this->getCurrentUserId();
         $isGuest = Yii::$app->user->isGuest;
         $cacheKey = [Yii::$app->user->identity ?? null, $userId, $isGuest];
@@ -4241,13 +4237,10 @@ class FolioQueryController extends Controller
             return ['error' => 'Saved query not found'];
         }
         $permissionContext = $this->savedPermissionContext();
-        $canEdit = SavedQueryPermissionService::forRow($query->getAttributes(), $permissionContext['userId'], $permissionContext['isAdmin'])['canEdit'];
-        if (!$canEdit) {
+        if (!\app\services\SavedQueryMutationService::togglePinIfAllowed($query, $permissionContext)) {
             Yii::$app->response->statusCode = 403;
             return ['error' => 'Forbidden'];
         }
-        $query->is_pinned = $query->is_pinned ? 0 : 1;
-        $query->save(false);
         return $this->formatSaved($query, $permissionContext);
     }
 
@@ -6391,7 +6384,7 @@ SQL;
     /**
      * DELETE /api/dashboard/widgets/:id/remove
      * Removes a widget from the current user's dashboard.
-     * For 'report' widgets, the linked SavedQuery is un-pinned and deleted.
+     * For report widgets, deletes the linked query when permitted or hides it for this user.
      */
     public function actionDashboardWidgetRemove($id)
     {
@@ -6415,7 +6408,7 @@ SQL;
             return ['error' => 'Widget not found on this user\'s dashboard'];
         }
 
-        // For report widgets: delete the linked SavedQuery (this also removes it from dashboard)
+        // For report widgets, delete the query when permitted or hide it for this user.
         if ($row['widget_type'] === 'report' && $row['saved_query_id']) {
             $sq = SavedQuery::findOne((int)$row['saved_query_id']);
             if ($sq) {
