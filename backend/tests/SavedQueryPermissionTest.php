@@ -11,6 +11,13 @@ $cases = [
     ['ownerless', ['user_id' => null, 'is_global' => 0], 7, false, false, false],
     ['ownerless global', ['user_id' => null, 'is_global' => 1], null, false, false, false],
     ['admin any row', ['user_id' => null, 'is_global' => 1], 7, true, true, true],
+    ['missing owner', [], 7, false, false, false],
+    ['empty owner', ['user_id' => ''], 7, false, false, false],
+    ['zero owner', ['user_id' => 0], 7, false, false, false],
+    ['nonnumeric owner', ['user_id' => 'unknown'], 7, false, false, false],
+    ['empty caller', ['user_id' => 7], '', false, false, false],
+    ['zero caller', ['user_id' => 7], 0, false, false, false],
+    ['nonnumeric caller', ['user_id' => 7], 'unknown', false, false, false],
 ];
 
 $failed = 0;

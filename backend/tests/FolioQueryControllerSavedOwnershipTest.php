@@ -88,7 +88,7 @@ CREATE TABLE saved_queries (
 )
 SQL
 )->execute();
-$db->createCommand('CREATE TABLE user_dashboard_prefs (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, saved_query_id INTEGER, position INTEGER, hidden INTEGER, display_type TEXT, chart_config TEXT)')->execute();
+$db->createCommand('CREATE TABLE user_dashboard_prefs (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, saved_query_id INTEGER, position INTEGER, hidden INTEGER, display_type TEXT, chart_config TEXT, updated_at TEXT, UNIQUE(user_id, saved_query_id))')->execute();
 $db->createCommand('CREATE TABLE dashboard_widget_templates (id INTEGER PRIMARY KEY, widget_type TEXT)')->execute();
 $db->createCommand('CREATE TABLE user_dashboard_widgets (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, widget_template_id INTEGER, saved_query_id INTEGER)')->execute();
 foreach ([[1, 'user'], [2, 'user'], [3, 'user'], [9, 'admin']] as $user) {
@@ -96,7 +96,7 @@ foreach ([[1, 'user'], [2, 'user'], [3, 'user'], [9, 'admin']] as $user) {
 }
 
 if ($devProbe) {
-    savedOwnershipIdentity(9, 'user');
+    savedOwnershipIdentity(1, 'user');
     $other = savedOwnershipAddQuery(2);
     savedOwnershipCall('actionSavedPin', [$other]);
     savedOwnershipAssert(Yii::$app->response->statusCode === 200 && (int)SavedQuery::findOne($other)->is_pinned === 1, 'Dev must let a user pin another user’s row.');
@@ -108,9 +108,14 @@ if ($devProbe) {
     savedOwnershipAssert(savedOwnershipCount('saved_queries', $global) === 0, 'Dev must delete an ownerless row.');
     $widgetQuery = savedOwnershipAddQuery(2, 1);
     $db->createCommand()->insert('dashboard_widget_templates', ['id' => 99, 'widget_type' => 'report'])->execute();
-    $db->createCommand()->insert('user_dashboard_widgets', ['user_id' => 9, 'widget_template_id' => 99, 'saved_query_id' => $widgetQuery])->execute();
+    $db->createCommand()->insert('user_dashboard_widgets', ['user_id' => 1, 'widget_template_id' => 99, 'saved_query_id' => $widgetQuery])->execute();
     savedOwnershipCall('actionDashboardWidgetRemove', [99]);
     savedOwnershipAssert(savedOwnershipCount('saved_queries', $widgetQuery) === 0, 'Dev widget removal must delete a global query.');
+    Yii::$app->user->setIdentity(null);
+    $guestQuery = savedOwnershipAddQuery(2);
+    savedOwnershipCall('actionSavedPin', [$guestQuery]);
+    savedOwnershipAssert((int)SavedQuery::findOne($guestQuery)->is_pinned === 1, 'Dev guest must pin another user’s query.');
+    savedOwnershipFlags(savedOwnershipCall('actionSavedDetail', [$guestQuery]), true, true, 'dev guest');
     fwrite(STDOUT, "Saved ownership dev behavior passed\n");
     exit(0);
 }

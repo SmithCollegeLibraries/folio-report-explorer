@@ -88,7 +88,7 @@ class FolioQueryController extends Controller
     use PersistedAdminAccessTrait;
 
     private const QUERY_JOB_NAME_MAX_LENGTH = 240;
-    private $savedPermissionContext, $savedPermissionIdentity;
+    private $savedPermissionContext, $savedPermissionCacheKey, $savedPermissionContextDispatched = false;
 
     /**
      * @inheritdoc
@@ -179,6 +179,8 @@ class FolioQueryController extends Controller
      */
     public function beforeAction($action)
     {
+        $this->savedPermissionContext = $this->savedPermissionCacheKey = null;
+        $this->savedPermissionContextDispatched = true;
         Yii::$app->response->format = Response::FORMAT_JSON;
         return parent::beforeAction($action);
     }
@@ -226,9 +228,19 @@ class FolioQueryController extends Controller
 
     private function savedPermissionContext()
     {
-        if ($this->savedPermissionContext === null || $this->savedPermissionIdentity !== (Yii::$app->user->identity ?? null)) {
-            $this->savedPermissionIdentity = Yii::$app->user->identity ?? null;
-            $this->savedPermissionContext = ['userId' => $this->getCurrentUserId(), 'isAdmin' => YII_ENV === 'dev' || (!Yii::$app->user->isGuest && $this->isPersistedAdministrator())];
+        if ($this->savedPermissionContextDispatched && $this->savedPermissionContext !== null) {
+            return $this->savedPermissionContext;
+        }
+        $userId = $this->getCurrentUserId();
+        $isGuest = Yii::$app->user->isGuest;
+        $cacheKey = [Yii::$app->user->identity ?? null, $userId, $isGuest];
+        if ($this->savedPermissionContext === null || $this->savedPermissionCacheKey !== $cacheKey) {
+            $this->savedPermissionCacheKey = $cacheKey;
+            $this->savedPermissionContext = [
+                'userId' => $userId,
+                'isGuest' => $isGuest,
+                'isAdmin' => YII_ENV === 'dev' || (!$isGuest && $this->isPersistedAdministrator()),
+            ];
         }
         return $this->savedPermissionContext;
     }
@@ -3880,12 +3892,13 @@ class FolioQueryController extends Controller
      */
     public function actionSavedList()
     {
+        $permissionContext = $this->savedPermissionContext();
         $queries = SavedQuery::find()
             ->orderBy(['updated_at' => SORT_DESC])
             ->all();
 
-        return array_map(function ($q) {
-            return $this->formatSaved($q);
+        return array_map(function ($q) use ($permissionContext) {
+            return $this->formatSaved($q, $permissionContext);
         }, $queries);
     }
 
@@ -3894,13 +3907,14 @@ class FolioQueryController extends Controller
      */
     public function actionSavedPinned()
     {
+        $permissionContext = $this->savedPermissionContext();
         $queries = SavedQuery::find()
             ->where(['is_pinned' => 1])
             ->orderBy(['updated_at' => SORT_DESC])
             ->all();
 
-        return array_map(function ($q) {
-            return $this->formatSaved($q);
+        return array_map(function ($q) use ($permissionContext) {
+            return $this->formatSaved($q, $permissionContext);
         }, $queries);
     }
 
@@ -3970,7 +3984,7 @@ class FolioQueryController extends Controller
             $pos  = $pref !== null ? (int)$pref['position'] : ($defaultPos * 100);
             $defaultPos++;
 
-            $formatted = $this->formatSaved($q);
+            $formatted = $this->formatSaved($q, $permissionContext);
             $formatted['position']    = $pos;
             $formatted['source_type'] = $entry['source_type'];
             $formatted['display_type'] = $pref['display_type'] ?? 'table';
@@ -4213,7 +4227,7 @@ class FolioQueryController extends Controller
         }
         $query->is_global = $query->is_global ? 0 : 1;
         $query->save(false);
-        return $this->formatSaved($query);
+        return $this->formatSaved($query, $permissionContext);
     }
 
     /**
@@ -4234,7 +4248,7 @@ class FolioQueryController extends Controller
         }
         $query->is_pinned = $query->is_pinned ? 0 : 1;
         $query->save(false);
-        return $this->formatSaved($query);
+        return $this->formatSaved($query, $permissionContext);
     }
 
     /**
@@ -4294,7 +4308,7 @@ class FolioQueryController extends Controller
             Yii::$app->response->statusCode = 404;
             return ['error' => 'Saved query not found'];
         }
-        return $this->formatSaved($query);
+        return $this->formatSaved($query, $this->savedPermissionContext());
     }
 
     /**
@@ -4307,30 +4321,18 @@ class FolioQueryController extends Controller
             Yii::$app->response->statusCode = 404;
             return ['error' => 'Saved query not found'];
         }
-        if (!$this->deleteSavedQueryIfAllowed($query, $this->savedPermissionContext())) {
+        if (!\app\services\SavedQueryMutationService::deleteIfAllowed($query, $this->savedPermissionContext())) {
             Yii::$app->response->statusCode = 403;
             return ['error' => 'Forbidden'];
         }
         return ['success' => true];
     }
 
-    private function deleteSavedQueryIfAllowed(SavedQuery $query, array $permissionContext)
-    {
-        $canDelete = SavedQueryPermissionService::forRow($query->getAttributes(), $permissionContext['userId'], $permissionContext['isAdmin'])['canDelete'];
-        if (!$canDelete) return false;
-        if ($permissionContext['isAdmin']) { $query->delete(); return true; }
-        return Yii::$app->db->createCommand(
-            'DELETE FROM saved_queries WHERE id = :id AND user_id = :uid AND is_global = 0',
-            [':id' => (int)$query->id, ':uid' => (int)$permissionContext['userId']]
-        )->execute() > 0;
-    }
-
     /**
      * Format a SavedQuery model for JSON response.
      */
-    private function formatSaved(SavedQuery $q, $permissionContext = null)
+    private function formatSaved(SavedQuery $q, array $permissionContext)
     {
-        $permissionContext = $permissionContext ?: $this->savedPermissionContext();
         $permissions = SavedQueryPermissionService::forRow(['user_id' => $q->user_id, 'is_global' => $q->is_global], $permissionContext['userId'], $permissionContext['isAdmin']);
         return [
             'id'               => (int)$q->id,
@@ -6417,7 +6419,7 @@ SQL;
         if ($row['widget_type'] === 'report' && $row['saved_query_id']) {
             $sq = SavedQuery::findOne((int)$row['saved_query_id']);
             if ($sq) {
-                $this->deleteSavedQueryIfAllowed($sq, $permissionContext);
+                \app\services\SavedQueryMutationService::removeWidgetQuery($sq, $permissionContext);
             }
         }
 
