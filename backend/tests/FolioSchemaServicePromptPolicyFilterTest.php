@@ -144,6 +144,14 @@ function assertContainsText(string $needle, string $haystack, string $message): 
 $schemaContext = FolioSchemaService::buildSchemaContext(
     'Show all FOLIO instances of Smith College books that are missing a MARC 300 field, including their call number and current location.'
 );
+assertContainsText(
+    "Location hierarchy: locinstitution__t ('Five Colleges') → loccampus__t (7 campuses) → loclibrary__t (33 libraries) → location__t (354 locations).",
+    $schemaContext,
+    'Schema context should use the real Five Colleges location hierarchy table names.'
+);
+assertFalseValue(strpos($schemaContext, 'loc-institution__t') !== false, 'Schema context should not use the old institution table name.');
+assertFalseValue(strpos($schemaContext, 'loc-campus__t') !== false, 'Schema context should not use the old campus table name.');
+assertFalseValue(strpos($schemaContext, 'loc-library__t') !== false, 'Schema context should not use the old library table name.');
 assertFalseValue(strpos($schemaContext, 'acrl_statistics') !== false, 'Retired ACRL tables must not appear in Ask AI schema context.');
 assertFalseValue(strpos($schemaContext, 'acrl_statistics_retired') !== false, 'The renamed retired table must not appear in Ask AI schema context.');
 
