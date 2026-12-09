@@ -1,13 +1,13 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import {
   fetchDashboard, reorderDashboard, hideDashboardItem, showDashboardItem,
-  toggleGlobal, togglePin, checkJobStatus, refreshDashboardCard, saveDashboardDisplay,
+  toggleGlobal, checkJobStatus, refreshDashboardCard, saveDashboardDisplay,
   fetchDashboardWidgets, removeDashboardWidget,
 } from '../api/client';
 import { useAuth } from '../hooks/useAuth';
 import { useJobPolling } from '../hooks/useJobPolling';
+import { canUnpinDashboardItem, useDashboardUnpin } from '../hooks/useDashboardUnpin';
 import { jobStatusToExecuteResponse } from '../utils/jobStatus';
 import ResultsModal from '../components/ResultsModal';
 import ChartPanel, { type ChartType } from '../components/ChartPanel';
@@ -191,7 +191,7 @@ export function DashboardCard({
               <EyeOff size={13} />
             </button>
           )}
-          {item.source_type === 'personal' && (
+          {item.source_type === 'personal' && canUnpinDashboardItem(item) && (
             <button onClick={onUnpin} title="Remove from dashboard" className="p-1 text-gray-300 hover:text-red-500 rounded">
               <PinOff size={13} />
             </button>
@@ -341,7 +341,6 @@ type GridEntry =
   | { kind: 'budget_monitor'; widgetTemplateId: number; lastJobId: string | null };
 
 export default function Dashboard() {
-  const queryClient = useQueryClient();
   const navigate = useNavigate();
   const { isAdmin } = useAuth();
 
@@ -431,23 +430,7 @@ export default function Dashboard() {
 
   // ── Item actions ───────────────────────────────────────────────────────────
 
-  const handleUnpin = async (item: DashboardItem) => {
-    try {
-      if (item.source === 'report') {
-        // Widget-gallery report card: use the gallery remove API for proper cleanup
-        const wtId = (item.query_definition as Record<string, unknown>)?.widget_template_id as number | undefined;
-        if (wtId) {
-          await removeDashboardWidget(wtId);
-          setGrid((prev) => prev.filter((e) => e.kind !== 'query' || e.item.id !== item.id));
-          queryClient.invalidateQueries({ queryKey: ['pinnedQueries'] });
-          return;
-        }
-      }
-      await togglePin(item.id);
-      setGrid((prev) => prev.filter((e) => e.kind !== 'query' || e.item.id !== item.id));
-      queryClient.invalidateQueries({ queryKey: ['pinnedQueries'] });
-    } catch { /* ignore */ }
-  };
+  const handleUnpin = useDashboardUnpin((id) => setGrid((prev) => prev.filter((e) => e.kind !== 'query' || e.item.id !== id)));
 
   const handleRemoveBudgetMonitor = async (widgetTemplateId: number) => {
     try {

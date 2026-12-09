@@ -1,8 +1,9 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { checkJobStatus, listSaved, promoteToReport } from '../api/client';
+import { checkJobStatus, deleteSaved, listSaved, promoteToReport, togglePin } from '../api/client';
+import { ToastProvider } from '../components/ToastProvider';
 import SavedQueries from './SavedQueries';
 
 vi.mock('../api/client', () => ({
@@ -23,6 +24,8 @@ const savedQuery = {
   source: 'builder' as const,
   is_pinned: false,
   is_global: false,
+  canEdit: true,
+  canDelete: true,
   last_job_id: null,
   created_at: '2026-10-30T12:00:00Z',
   updated_at: '2026-10-30T12:00:00Z',
@@ -38,9 +41,11 @@ function renderSavedQueries() {
 
   return render(
     <QueryClientProvider client={queryClient}>
-      <MemoryRouter basename="/fre" initialEntries={["/fre/saved-queries"]} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
-        <SavedQueries />
-      </MemoryRouter>
+      <ToastProvider>
+        <MemoryRouter basename="/fre" initialEntries={["/fre/saved-queries"]} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+          <SavedQueries />
+        </MemoryRouter>
+      </ToastProvider>
     </QueryClientProvider>,
   );
 }
@@ -51,7 +56,10 @@ beforeEach(() => {
   vi.mocked(checkJobStatus).mockResolvedValue({} as Awaited<ReturnType<typeof checkJobStatus>>);
 });
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
 
 describe('SavedQueries Save as Report state', () => {
   it('keeps the saved-query button disabled as “Saved as report” after creation and prevents another request', async () => {
@@ -96,5 +104,48 @@ describe('SavedQueries Save as Report state', () => {
     const link = await screen.findByRole('link', { name: 'View report' });
     expect(link.getAttribute('href')).toMatch(/^\/fre\//);
     expect(link).toHaveAttribute('href', '/fre/reports/37');
+  });
+});
+
+describe('SavedQueries permissions', () => {
+  it.each([
+    ['true flags', true, true, true, true],
+    ['false flags', false, false, false, false],
+    ['missing flags', undefined, undefined, false, false],
+    ['independent flags', true, false, true, false],
+  ])('shows pin and delete according to explicit permissions: %s', async (_label, canEdit, canDelete, showPin, showDelete) => {
+    vi.mocked(listSaved).mockResolvedValue([{ ...savedQuery, canEdit, canDelete }]);
+    renderSavedQueries();
+
+    await screen.findByText('Synthetic saved query');
+    expect(Boolean(screen.queryByTitle('Pin to Dashboard'))).toBe(showPin);
+    expect(Boolean(screen.queryByTitle('Delete saved query'))).toBe(showDelete);
+  });
+
+  it.each([
+    ['pin', 'change'],
+    ['delete', 'delete'],
+  ])('reports a denied %s and invalidates saved and pinned queries', async (action, permission) => {
+    if (action === 'pin') vi.mocked(togglePin).mockRejectedValue({ response: { status: 403 } });
+    else vi.mocked(deleteSaved).mockRejectedValue({ response: { status: 403 } });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const invalidateQueries = vi.spyOn(queryClient, 'invalidateQueries');
+    render(
+      <QueryClientProvider client={queryClient}>
+        <ToastProvider><MemoryRouter><SavedQueries /></MemoryRouter></ToastProvider>
+      </QueryClientProvider>,
+    );
+
+    if (action === 'pin') fireEvent.click(await screen.findByTitle('Pin to Dashboard'));
+    else {
+      vi.spyOn(window, 'confirm').mockReturnValue(true);
+      fireEvent.click(await screen.findByTitle('Delete saved query'));
+    }
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(`permission to ${permission}`);
+    await waitFor(() => {
+      expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: ['savedQueries'] });
+      expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: ['pinnedQueries'] });
+    });
   });
 });

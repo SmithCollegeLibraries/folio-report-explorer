@@ -80,12 +80,16 @@ describe('useAuth allocation permissions', () => {
     const client = new QueryClient();
     vi.stubGlobal('localStorage', { removeItem: vi.fn(), getItem: vi.fn(), setItem: vi.fn() });
     client.setQueryData(['acrl-entry', '1', 'SC', '2026'], { private: true });
+    client.setQueryData(['savedQueries'], ['private saved query']);
+    client.setQueryData(['pinnedQueries'], ['private dashboard query']);
     client.setQueryData(['reports'], ['public']);
     render(<QueryClientProvider client={client}><AuthProvider><LogoutControl /></AuthProvider></QueryClientProvider>);
 
     await screen.getByRole('button', { name: 'Log out' }).click();
 
     expect(client.getQueryCache().findAll({ predicate: ({ queryKey }) => String(queryKey[0]).startsWith('acrl') })).toHaveLength(0);
+    expect(client.getQueryData(['savedQueries'])).toBeUndefined();
+    expect(client.getQueryData(['pinnedQueries'])).toBeUndefined();
     expect(client.getQueryData(['reports'])).toEqual(['public']);
   });
 
@@ -98,10 +102,14 @@ describe('useAuth allocation permissions', () => {
     })));
     await waitFor(() => expect(screen.getByText('1')).toBeInTheDocument());
     client.setQueryData(['acrl-entry', '1', 'SC', '2026'], { private: true });
+    client.setQueryData(['savedQueries'], ['first user data']);
+    client.setQueryData(['pinnedQueries'], ['first user dashboard']);
 
     await screen.getByRole('button', { name: 'Switch user' }).click();
 
     await waitFor(() => expect(screen.getByText('2')).toBeInTheDocument());
     expect(client.getQueryData(['acrl-entry', '1', 'SC', '2026'])).toBeUndefined();
+    expect(client.getQueryData(['savedQueries'])).toBeUndefined();
+    expect(client.getQueryData(['pinnedQueries'])).toBeUndefined();
   });
 });

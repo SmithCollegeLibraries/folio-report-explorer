@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { checkJobStatus, downloadExportCsv, listSaved, refreshDashboardCard } from '../api/client';
+import { ToastProvider } from '../components/ToastProvider';
 import SavedQueries from './SavedQueries';
 
 vi.mock('../api/client', () => ({
@@ -47,7 +48,7 @@ function renderSavedQueries() {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={queryClient}>
-      <SavedQueries />
+      <ToastProvider><SavedQueries /></ToastProvider>
     </QueryClientProvider>,
   );
 }

@@ -442,6 +442,8 @@ export interface SavedQuery {
   nl_prompt?: string | null;
   is_pinned: boolean;
   is_global: boolean;
+  canEdit?: boolean;
+  canDelete?: boolean;
   /** UUID of the most-recent completed job; present when the query has been run at least once */
   last_job_id: string | null;
   created_at: string;
