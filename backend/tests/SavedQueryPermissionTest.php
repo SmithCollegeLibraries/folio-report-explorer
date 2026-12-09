@@ -1,0 +1,27 @@
+<?php
+
+require __DIR__ . '/../vendor/autoload.php';
+
+use app\services\SavedQueryPermissionService;
+
+$cases = [
+    ['owner non-global', ['user_id' => '7', 'is_global' => 0], 7, false, true, true],
+    ['other user', ['user_id' => 8, 'is_global' => 0], 7, false, false, false],
+    ['owner global', ['user_id' => 7, 'is_global' => 1], '7', false, true, false],
+    ['ownerless', ['user_id' => null, 'is_global' => 0], 7, false, false, false],
+    ['ownerless global', ['user_id' => null, 'is_global' => 1], null, false, false, false],
+    ['admin any row', ['user_id' => null, 'is_global' => 1], 7, true, true, true],
+];
+
+$failed = 0;
+foreach ($cases as $case) {
+    list($name, $row, $callerId, $isAdmin, $canEdit, $canDelete) = $case;
+    $actual = SavedQueryPermissionService::forRow($row, $callerId, $isAdmin);
+    if ($actual !== ['canEdit' => $canEdit, 'canDelete' => $canDelete]) {
+        fwrite(STDERR, 'FAIL: ' . $name . ' permissions were ' . json_encode($actual) . "\n");
+        $failed++;
+    }
+}
+
+fwrite(STDOUT, 'Saved query permission cases: ' . (count($cases) - $failed) . ' passed, ' . $failed . " failed\n");
+exit($failed === 0 ? 0 : 1);

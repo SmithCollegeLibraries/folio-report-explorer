@@ -36,6 +36,7 @@ use app\services\CatalogingReportCompilerService;
 use app\services\ReportExecutionContractService;
 use app\services\ReportRunTitleService;
 use app\services\ReportRunTitleOptionSource;
+use app\services\SavedQueryPermissionService;
 use app\models\SavedQuery;
 use app\models\QueryLog;
 use app\models\QueryJob;
@@ -61,6 +62,7 @@ require_once __DIR__ . '/../services/ExpenseAllocationApiService.php';
 require_once __DIR__ . '/../services/ReportRunTitleService.php';
 require_once __DIR__ . '/../services/ReportRunService.php';
 require_once __DIR__ . '/../services/ReportRunTitleOptionSource.php';
+require_once __DIR__ . '/../services/SavedQueryPermissionService.php';
 require_once __DIR__ . '/traits/PersistedAdminAccessTrait.php';
 
 /**
@@ -86,6 +88,7 @@ class FolioQueryController extends Controller
     use PersistedAdminAccessTrait;
 
     private const QUERY_JOB_NAME_MAX_LENGTH = 240;
+    private $savedPermissionContext, $savedPermissionIdentity;
 
     /**
      * @inheritdoc
@@ -131,7 +134,7 @@ class FolioQueryController extends Controller
                 'user-list', 'user-allocation-colleges', 'user-approve', 'user-role', 'user-delete', 'user-notifications',
                 'admin-widget-create', 'admin-widget-update', 'admin-widget-delete',
                 'report-review-list', 'report-review-detail', 'report-review-claim', 'report-review-update',
-                'query-memory-list', 'query-feedback-reuse-approval', 'query-feedback-suppression',
+                'query-memory-list', 'query-feedback-reuse-approval', 'query-feedback-suppression', 'saved-global',
             ];
             $behaviors['access'] = [
                 'class' => \yii\filters\AccessControl::class,
@@ -143,7 +146,7 @@ class FolioQueryController extends Controller
                             'actions' => $adminActions,
                             'roles' => ['@'],
                             'matchCallback' => function ($rule, $action) {
-                                return $this->isPersistedAdministrator();
+                                return $this->savedPermissionContext()['isAdmin'];
                             },
                         ],
                         [
@@ -219,6 +222,15 @@ class FolioQueryController extends Controller
         }
 
         return null;
+    }
+
+    private function savedPermissionContext()
+    {
+        if ($this->savedPermissionContext === null || $this->savedPermissionIdentity !== (Yii::$app->user->identity ?? null)) {
+            $this->savedPermissionIdentity = Yii::$app->user->identity ?? null;
+            $this->savedPermissionContext = ['userId' => $this->getCurrentUserId(), 'isAdmin' => YII_ENV === 'dev' || (!Yii::$app->user->isGuest && $this->isPersistedAdministrator())];
+        }
+        return $this->savedPermissionContext;
     }
 
     /**
@@ -3770,12 +3782,13 @@ class FolioQueryController extends Controller
      */
     public function actionSave()
     {
+        $permissionContext = $this->savedPermissionContext();
         $body = Yii::$app->request->getBodyParams();
         if (array_key_exists('fromJobId', $body)) {
-            $saved = \app\services\ReportReplayService::saveFromJob($body, $this->getCurrentUserId());
+            $saved = \app\services\ReportReplayService::saveFromJob($body, $permissionContext['userId']);
             Yii::$app->response->statusCode = $saved['statusCode'];
             if (isset($saved['query'])) {
-                return $this->formatSaved($saved['query']);
+                return $this->formatSaved($saved['query'], $permissionContext);
             }
             $response = ['error' => $saved['error']];
             if (isset($saved['reason'])) {
@@ -3828,7 +3841,7 @@ class FolioQueryController extends Controller
 
         $model = new SavedQuery();
         $model->name = $body['name'] ?? 'Untitled Query';
-        $model->user_id = $this->getCurrentUserId();
+        $model->user_id = $permissionContext['userId'];
         $model->description = $body['description'] ?? null;
         $model->query_definition = json_encode($queryDefinition);
         $model->generated_sql = $generatedSql;
@@ -3842,7 +3855,7 @@ class FolioQueryController extends Controller
         }
 
         Yii::$app->response->statusCode = 201;
-        return $this->formatSaved($model);
+        return $this->formatSaved($model, $permissionContext);
     }
 
     private function assertEditedCanonicalSqlBinding(string $trustedSql, string $editedSql): void
@@ -3900,7 +3913,8 @@ class FolioQueryController extends Controller
      */
     public function actionDashboard()
     {
-        $userId = $this->getCurrentUserId();
+        $permissionContext = $this->savedPermissionContext();
+        $userId = $permissionContext['userId'];
 
         // Personal pinned items for this user
         $pinnedQ = SavedQuery::find()->where(['is_pinned' => 1]);
@@ -4190,9 +4204,8 @@ class FolioQueryController extends Controller
      */
     public function actionSavedGlobal($id)
     {
-        if (!$this->requireAdmin()) {
-            return ['error' => 'Admin required'];
-        }
+        $permissionContext = $this->savedPermissionContext();
+        if (!$permissionContext['isAdmin']) { Yii::$app->response->statusCode = 403; return ['error' => 'Forbidden']; }
         $query = SavedQuery::findOne($id);
         if (!$query) {
             Yii::$app->response->statusCode = 404;
@@ -4212,6 +4225,12 @@ class FolioQueryController extends Controller
         if (!$query) {
             Yii::$app->response->statusCode = 404;
             return ['error' => 'Saved query not found'];
+        }
+        $permissionContext = $this->savedPermissionContext();
+        $canEdit = SavedQueryPermissionService::forRow($query->getAttributes(), $permissionContext['userId'], $permissionContext['isAdmin'])['canEdit'];
+        if (!$canEdit) {
+            Yii::$app->response->statusCode = 403;
+            return ['error' => 'Forbidden'];
         }
         $query->is_pinned = $query->is_pinned ? 0 : 1;
         $query->save(false);
@@ -4288,15 +4307,31 @@ class FolioQueryController extends Controller
             Yii::$app->response->statusCode = 404;
             return ['error' => 'Saved query not found'];
         }
-        $query->delete();
+        if (!$this->deleteSavedQueryIfAllowed($query, $this->savedPermissionContext())) {
+            Yii::$app->response->statusCode = 403;
+            return ['error' => 'Forbidden'];
+        }
         return ['success' => true];
+    }
+
+    private function deleteSavedQueryIfAllowed(SavedQuery $query, array $permissionContext)
+    {
+        $canDelete = SavedQueryPermissionService::forRow($query->getAttributes(), $permissionContext['userId'], $permissionContext['isAdmin'])['canDelete'];
+        if (!$canDelete) return false;
+        if ($permissionContext['isAdmin']) { $query->delete(); return true; }
+        return Yii::$app->db->createCommand(
+            'DELETE FROM saved_queries WHERE id = :id AND user_id = :uid AND is_global = 0',
+            [':id' => (int)$query->id, ':uid' => (int)$permissionContext['userId']]
+        )->execute() > 0;
     }
 
     /**
      * Format a SavedQuery model for JSON response.
      */
-    private function formatSaved(SavedQuery $q)
+    private function formatSaved(SavedQuery $q, $permissionContext = null)
     {
+        $permissionContext = $permissionContext ?: $this->savedPermissionContext();
+        $permissions = SavedQueryPermissionService::forRow(['user_id' => $q->user_id, 'is_global' => $q->is_global], $permissionContext['userId'], $permissionContext['isAdmin']);
         return [
             'id'               => (int)$q->id,
             'name'             => $q->name,
@@ -4310,6 +4345,8 @@ class FolioQueryController extends Controller
             'last_job_id'      => $q->last_job_id ?: null,
             'created_at'       => $q->created_at,
             'updated_at'       => $q->updated_at,
+            'canEdit'          => $permissions['canEdit'],
+            'canDelete'        => $permissions['canDelete'],
         ];
     }
 
@@ -6356,7 +6393,8 @@ SQL;
      */
     public function actionDashboardWidgetRemove($id)
     {
-        $userId = $this->getCurrentUserId();
+        $permissionContext = $this->savedPermissionContext();
+        $userId = $permissionContext['userId'];
         if (!$userId) {
             Yii::$app->response->statusCode = 401;
             return ['error' => 'Not authenticated'];
@@ -6378,8 +6416,8 @@ SQL;
         // For report widgets: delete the linked SavedQuery (this also removes it from dashboard)
         if ($row['widget_type'] === 'report' && $row['saved_query_id']) {
             $sq = SavedQuery::findOne((int)$row['saved_query_id']);
-            if ($sq && (int)$sq->user_id === $userId) {
-                $sq->delete();
+            if ($sq) {
+                $this->deleteSavedQueryIfAllowed($sq, $permissionContext);
             }
         }
 
