@@ -1,5 +1,7 @@
 <?php
 
+use app\services\MigrationService;
+
 function runLibraryUseMigrationScenarios(
     $admin,
     string $adminDsn,
