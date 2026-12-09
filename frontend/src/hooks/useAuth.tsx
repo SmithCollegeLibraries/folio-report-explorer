@@ -109,6 +109,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const logout = useCallback(() => {
     clearAcrlQueries(queryClient);
+    queryClient.removeQueries({ queryKey: ['savedQueries'] });
+    queryClient.removeQueries({ queryKey: ['pinnedQueries'] });
     localStorage.removeItem(STORAGE_ACCESS_KEY);
     localStorage.removeItem(STORAGE_REFRESH_KEY);
     setAccessToken(null);
@@ -118,6 +120,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (previousIdentity.current === identity) return;
     clearAcrlQueries(queryClient, previousIdentity.current);
+    queryClient.removeQueries({ queryKey: ['savedQueries'] });
+    queryClient.removeQueries({ queryKey: ['pinnedQueries'] });
     previousIdentity.current = identity;
   }, [identity, queryClient]);
 

@@ -50,6 +50,25 @@ const cachedFileStatus: JobStatusResponse = {
   executionTimeMs: 24,
 };
 
+function renderDashboardCard(item: DashboardItem, onUnpin = vi.fn()) {
+  return render(
+    <DashboardCard
+      item={item}
+      isAdmin={false}
+      isDragging={false}
+      isDragOver={false}
+      onDragStart={() => undefined}
+      onDragOver={() => undefined}
+      onDrop={() => undefined}
+      onDragEnd={() => undefined}
+      onUnpin={onUnpin}
+      onHide={() => undefined}
+      onToggleGlobal={() => undefined}
+      onExpand={() => undefined}
+    />,
+  );
+}
+
 describe('Dashboard cached file exports', () => {
   beforeEach(() => vi.mocked(checkJobStatus).mockResolvedValue(cachedFileStatus));
   afterEach(() => {
@@ -120,5 +139,21 @@ describe('Dashboard cached file exports', () => {
     expect(screen.getByTitle('Expand results')).toBeInTheDocument();
     fireEvent.click(screen.getByTitle('Expand results'));
     expect(onExpand).toHaveBeenCalledWith(expect.objectContaining({ jobId: 'job-cache-42', outputMode: 'file' }), 'Cached export');
+  });
+
+  it('hides personal unpin without permission but keeps report-widget removal available', () => {
+    const regularItem = { ...dashboardItem, source: 'builder' as const, canEdit: false };
+    const { unmount } = renderDashboardCard(regularItem);
+    expect(screen.queryByTitle('Remove from dashboard')).not.toBeInTheDocument();
+    unmount();
+
+    const onUnpin = vi.fn();
+    renderDashboardCard({
+      ...dashboardItem,
+      canEdit: false,
+      query_definition: { widget_template_id: 28 },
+    }, onUnpin);
+    fireEvent.click(screen.getByTitle('Remove from dashboard'));
+    expect(onUnpin).toHaveBeenCalledOnce();
   });
 });

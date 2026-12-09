@@ -7,7 +7,10 @@ import SqlPreview from '../components/SqlPreview';
 import ResultsTable from '../components/ResultsTable';
 import { fmtDate } from '../utils/format';
 import { jobStatusToExecuteResponse } from '../utils/jobStatus';
+import { isExplicitlyAllowed } from '../utils/savedQueryPermissions';
 import RefreshErrorNotice, { formatRefreshError, type RefreshError } from '../components/RefreshErrorNotice';
+import { useToast } from '../components/ToastProvider';
+import { acrlAccessError } from '../services/acrlAccess';
 import type { SavedQuery, ExecuteResponse } from '../types';
 import {
   Trash2, Play, ChevronDown, ChevronRight, Clock,
@@ -18,6 +21,7 @@ export default function SavedQueries() {
   const isInRouter = useInRouterContext();
   const basePath = (import.meta.env.VITE_BASE_PATH || '').replace(/\/$/, '');
   const queryClient = useQueryClient();
+  const toast = useToast();
   const [expanded, setExpanded] = useState<number | null>(null);
   const [results, setResults] = useState<Record<number, ExecuteResponse>>({});
   const [runningIds, setRunningIds] = useState<Set<number>>(new Set());
@@ -36,9 +40,17 @@ export default function SavedQueries() {
     queryFn: listSaved,
   });
 
+  const handlePermissionError = (error: unknown, action: string) => {
+    if (acrlAccessError(error)?.status !== 403) return;
+    toast.error(`You do not have permission to ${action} this saved query.`);
+    void queryClient.invalidateQueries({ queryKey: ['savedQueries'] });
+    void queryClient.invalidateQueries({ queryKey: ['pinnedQueries'] });
+  };
+
   const deleteMut = useMutation({
     mutationFn: (id: number) => deleteSaved(id),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['savedQueries'] }),
+    onError: (error) => handlePermissionError(error, 'delete'),
   });
 
   const pollJobUntilDone = async (savedQueryId: number, jobId: string) => {
@@ -145,6 +157,7 @@ export default function SavedQueries() {
       queryClient.invalidateQueries({ queryKey: ['savedQueries'] });
       queryClient.invalidateQueries({ queryKey: ['pinnedQueries'] });
     },
+    onError: (error) => handlePermissionError(error, 'change'),
   });
 
   const promoteMut = useSavedQueryPromotion();
@@ -236,14 +249,16 @@ export default function SavedQueries() {
                   </div>
 
                   <div className="flex gap-1">
-                    <button
-                      onClick={() => pinMut.mutate(q.id)}
-                      disabled={pinMut.isPending}
-                      className={`p-1 rounded ${q.is_pinned ? 'text-amber-500 hover:text-amber-600' : 'text-gray-400 hover:text-amber-500'}`}
-                      title={q.is_pinned ? 'Unpin from Dashboard' : 'Pin to Dashboard'}
-                    >
-                      {q.is_pinned ? <PinOff size={14} /> : <Pin size={14} />}
-                    </button>
+                    {isExplicitlyAllowed(q.canEdit) && (
+                      <button
+                        onClick={() => pinMut.mutate(q.id)}
+                        disabled={pinMut.isPending}
+                        className={`p-1 rounded ${q.is_pinned ? 'text-amber-500 hover:text-amber-600' : 'text-gray-400 hover:text-amber-500'}`}
+                        title={q.is_pinned ? 'Unpin from Dashboard' : 'Pin to Dashboard'}
+                      >
+                        {q.is_pinned ? <PinOff size={14} /> : <Pin size={14} />}
+                      </button>
+                    )}
                     <button
                       onClick={() => promoteMut.promote(q.id)}
                       disabled={promoteMut.isPending(q.id) || Boolean(promotion)}
@@ -277,16 +292,19 @@ export default function SavedQueries() {
                         <Play size={12} /> {isRunning ? 'Running…' : 'Run'}
                       </button>
                     )}
-                    <button
-                      onClick={() => {
-                        if (confirm('Delete this saved query?')) {
-                          deleteMut.mutate(q.id);
-                        }
-                      }}
-                      className="text-gray-400 hover:text-red-500 p-1"
-                    >
-                      <Trash2 size={14} />
-                    </button>
+                    {isExplicitlyAllowed(q.canDelete) && (
+                      <button
+                        onClick={() => {
+                          if (confirm('Delete this saved query?')) {
+                            deleteMut.mutate(q.id);
+                          }
+                        }}
+                        className="text-gray-400 hover:text-red-500 p-1"
+                        title="Delete saved query"
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    )}
                   </div>
                 </div>
 
