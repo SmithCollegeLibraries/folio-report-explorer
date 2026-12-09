@@ -273,8 +273,8 @@ $shelfRows = [
     ['A', 'vol 3 no 3', 'C-3', 'SL-A1', 'Shelf fixture SL-A1', 'Missing', 'Book', '2026-01-01', 'it-shelf-a1'],
     ['A', NULL, 'C-4', 'SL-A2', 'Shelf fixture SL-A2', 'Available', 'Book', NULL, 'it-shelf-a2'],
     ['A', NULL, 'C-9', 'SL-A3', 'Shelf fixture SL-A3', 'Available', 'Book', NULL, 'it-shelf-a3'],
-    [NULL, NULL, 'C-8', 'NULL-001', 'Temporary fixture NULL-001', NULL, 'Book', NULL, 'it-null-001'],
     ['Z', NULL, 'C-2', 'SL-Z', 'Shelf fixture SL-Z', 'Checked out', 'Book', '2026-02-02', 'it-shelf-z'],
+    [NULL, NULL, 'C-8', 'NULL-001', 'Temporary fixture NULL-001', NULL, 'Book', NULL, 'it-null-001'],
     ['A', NULL, 'C-1', 'SL-B', 'Shelf fixture SL-B', 'Available', 'Book', '2026-02-01', 'it-shelf-b'],
     ['T 5', NULL, '5', 'TMP-005', 'Temporary fixture TMP-005', 'Available', 'Book', NULL, 'it-tmp-005'],
     ['0', NULL, 'C-5', 'SL-NULL', 'Shelf fixture SL-NULL', 'Missing', '(none)', NULL, 'it-shelf-null'],
@@ -285,7 +285,9 @@ locationFixtureAssert(preg_match('/\nLIMIT 10000$/', $shelfTable['sql']) === 1, 
 foreach ([
     [1, [$shelfRows[0]], 'limit one selects SL-A1 ahead of the tied SL-A2 row'],
     [2, array_slice($shelfRows, 0, 2), 'limit two ends within the tied A shelving and call-number rows'],
-    [5, array_slice($shelfRows, 0, 5), 'limit five excludes the NULL-shelving SL-NULL row'],
+    [4, array_slice($shelfRows, 0, 4), 'limit four ends with SL-Z before the NULL call number at the same shelving value'],
+    [5, array_slice($shelfRows, 0, 5), 'limit five includes NULL-001 after SL-Z and excludes the later NULL-shelving SL-NULL row'],
+    [7, array_slice($shelfRows, 0, 7), 'limit seven still excludes the NULL-shelving SL-NULL row'],
 ] as $shelfLimitCase) {
     $shelfLimitSql = preg_replace('/LIMIT 10000/', 'LIMIT ' . $shelfLimitCase[0], $definitions['shelf-list-by-location']['sql_template']);
     $limitedShelf = locationFixtureAssertReport($pdo, $shelfReport, $shelfInputs, $shelfColumns, $shelfLimitCase[1], $shelfLimitSql);
