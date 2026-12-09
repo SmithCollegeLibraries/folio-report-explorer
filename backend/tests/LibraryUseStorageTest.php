@@ -15,6 +15,7 @@ use app\services\LibraryUseCountWriter;
 use app\services\LibraryUseImportLog;
 use yii\web\Application;
 
+date_default_timezone_set('UTC');
 $app = new Application([
     'id' => 'library-use-storage-test',
     'basePath' => dirname(__DIR__),
@@ -57,7 +58,31 @@ function libraryUseImport($db): int
 function libraryUseRows($db, string $where, array $params = []): array
 {
     return $db->createCommand('SELECT source, metric, place_key, grain, period_start, value, import_id'
-        . ' FROM library_use_counts WHERE ' . $where . ' ORDER BY period_start', $params)->queryAll();
+        . ' FROM library_use_counts WHERE ' . $where
+        . ' ORDER BY source, metric, place_key, grain, period_start', $params)->queryAll();
+}
+
+function libraryUseCharacterLength(string $value): int
+{
+    return preg_match_all('/./us', $value, $matches);
+}
+
+function libraryUseTimestampMatchesWindow(string $stored, int $before, int $after): bool
+{
+    $timestamp = \DateTime::createFromFormat('!Y-m-d H:i:s', $stored, new \DateTimeZone('America/New_York'));
+    return $timestamp instanceof \DateTime && $timestamp->format('Y-m-d H:i:s') === $stored
+        && $timestamp->getTimestamp() >= $before && $timestamp->getTimestamp() <= $after;
+}
+
+function libraryUseFinishFailure($log, $db, string $message): array
+{
+    $id = $log->start('vea', 'institution', 'backfill', '2026-01-01', '2026-01-02');
+    $before = time();
+    $log->finishFailed($id, $message);
+    $after = time();
+    $row = $db->createCommand('SELECT status, error_message, started_at, finished_at FROM library_use_imports WHERE id = :id', [':id' => $id])->queryOne();
+    $row['finished_at_is_new_york'] = libraryUseTimestampMatchesWindow($row['finished_at'], $before, $after);
+    return $row;
 }
 
 function libraryUseNeighborCount($db): int
@@ -111,49 +136,74 @@ $writer->writePeriod('occuspace', '878', 'entries', 'hour', '2026-02-01', '2026-
     ['period_start' => '2026-02-01 01:00:00', 'value' => 5],
 ], $originalImport);
 $db->getMasterPdo()->exec("CREATE TRIGGER fail_library_use_insert BEFORE INSERT ON library_use_counts BEGIN SELECT RAISE(ABORT, 'synthetic insert failure'); END");
+$beforeRollback = libraryUseRows($db, '1=1');
 $failedWrite = false;
+$failureMessage = '';
 try {
     $writer->writePeriod('occuspace', '878', 'entries', 'hour', '2026-02-01', '2026-02-01', [
         ['period_start' => '2026-02-01 02:00:00', 'value' => 6],
     ], $import2);
 } catch (Throwable $error) {
     $failedWrite = true;
+    $failureMessage = $error->getMessage();
 }
 $db->createCommand('DROP TRIGGER fail_library_use_insert')->execute();
-$rollbackRows = libraryUseRows($db, "source = 'occuspace' AND metric = 'entries' AND place_key = '878' AND period_start LIKE '2026-02-01 %'");
-libraryUseCheck($failedWrite && count($rollbackRows) === 1 && $rollbackRows[0]['period_start'] === '2026-02-01 01:00:00'
-    && (int)$rollbackRows[0]['import_id'] === $originalImport, 'A failed insert rolls back the delete and preserves original values and import ids.');
+libraryUseCheck($failedWrite && strpos($failureMessage, 'synthetic insert failure') !== false
+    && libraryUseRows($db, '1=1') === $beforeRollback, 'A forced insert error rolls back the delete and preserves every row, including value 5 and its import id.');
 
 $refusalImport = libraryUseImport($db);
 $writer->writePeriod('occuspace', 'refusal', 'entries', 'hour', '2026-03-01', '2026-03-01', [
     ['period_start' => '2026-03-01 01:00:00', 'value' => 12],
 ], $refusalImport);
+$db->createCommand()->insert('library_use_counts', [
+    'source' => 'occuspace', 'metric' => 'entries', 'place_key' => 'refusal', 'grain' => 'hour',
+    'period_start' => '2026-03-02 00:00:00', 'value' => 13, 'import_id' => $refusalImport,
+])->execute();
 $invalidCases = [
-    ['hour', [['period_start' => '2026-03-02 01:00:00', 'value' => 1]]],
-    ['day', [['period_start' => '2026-03-01 01:00:00', 'value' => 1]]],
-    ['hour', [['period_start' => '2026-03-01 01:30:00', 'value' => 1]]],
-    ['hour', [['period_start' => '2026-03-01 01:00:00', 'value' => 1], ['period_start' => '2026-03-01 01:00:00', 'value' => 2]]],
-    ['hour', [['period_start' => '2026-03-01 01:00:00', 'value' => 10000000000]]],
-    ['hour', [['period_start' => '2026-03-01 01:00:00', 'value' => INF]]],
-    ['hour', [['period_start' => '2026-03-01 01:00:00', 'value' => 'not numeric']]],
+    ['hour', '2026-03-01', '2026-03-01', [['period_start' => '2026-03-02 00:00:00', 'value' => 1]]],
+    ['hour', '2026-03-01', '2026-03-01', [['period_start' => '2026-02-28 23:00:00', 'value' => 1]]],
+    ['day', '2026-03-01', '2026-03-01', [['period_start' => '2026-03-01 01:00:00', 'value' => 1]]],
+    ['hour', '2026-03-01', '2026-03-01', [['period_start' => '2026-03-01 01:30:00', 'value' => 1]]],
+    ['hour', '2026-03-01', '2026-03-01', [['period_start' => '2026-03-01 01:00:00', 'value' => 1], ['period_start' => '2026-03-01 01:00:00', 'value' => 2]]],
+    ['hour', '2026-03-01', '2026-03-01', [['period_start' => '2026-03-01 01:00:00', 'value' => 10000000000]]],
+    ['hour', '2026-03-01', '2026-03-01', [['period_start' => '2026-03-01 01:00:00', 'value' => -10000000000]]],
+    ['hour', '2026-03-01', '2026-03-01', [['period_start' => '2026-03-01 01:00:00', 'value' => INF]]],
+    ['hour', '2026-03-01', '2026-03-01', [['period_start' => '2026-03-01 01:00:00', 'value' => NAN]]],
+    ['hour', '2026-03-01', '2026-03-01', [['period_start' => '2026-03-01 01:00:00', 'value' => 'not numeric']]],
+    ['hour', '2026-03-02', '2026-03-01', []],
+    ['week', '2026-03-01', '2026-03-01', []],
+    ['hour', "2026-03-01\n", '2026-03-01', []],
+    ['hour', '2026-03-01', '2026-03-01', [
+        ['period_start' => '2026-03-01 01:00:00', 'value' => 99],
+        ['period_start' => '2026-03-02 00:00:00', 'value' => 100],
+    ]],
 ];
 foreach ($invalidCases as $case) {
     $refused = false;
+    $beforeInvalid = libraryUseRows($db, '1=1');
     try {
-        $writer->writePeriod('occuspace', 'refusal', 'entries', $case[0], '2026-03-01', '2026-03-01', $case[1], $import2);
+        $writer->writePeriod('occuspace', 'refusal', 'entries', $case[0], $case[1], $case[2], $case[3], $import2);
     } catch (InvalidArgumentException $error) {
         $refused = true;
     }
-    $original = libraryUseRows($db, "source = 'occuspace' AND metric = 'entries' AND place_key = 'refusal'");
-    libraryUseCheck($refused && count($original) === 1 && (int)$original[0]['import_id'] === $refusalImport,
-        'An invalid write is refused before changing stored rows.');
+    libraryUseCheck($refused && libraryUseRows($db, '1=1') === $beforeInvalid,
+        'An invalid write, including a valid first row followed by an invalid row, leaves the complete table unchanged.');
 }
-$writer->writePeriod('occuspace', 'refusal', 'entries', 'hour', '2026-03-01', '2026-03-01', [], $import2);
-libraryUseCheck(count(libraryUseRows($db, "source = 'occuspace' AND place_key = 'refusal'")) === 0, 'An empty complete answer clears only its requested range.');
+$beforeEmpty = libraryUseRows($db, '1=1');
+$expectedAfterEmpty = array_values(array_filter($beforeEmpty, function ($row) {
+    return !($row['source'] === 'occuspace' && $row['metric'] === 'entries' && $row['place_key'] === 'refusal'
+        && $row['grain'] === 'hour' && $row['period_start'] >= '2026-03-01 00:00:00'
+        && $row['period_start'] < '2026-03-02 00:00:00');
+}));
+$emptyRowsWritten = $writer->writePeriod('occuspace', 'refusal', 'entries', 'hour', '2026-03-01', '2026-03-01', [], $import2);
+libraryUseCheck($emptyRowsWritten === 0 && libraryUseRows($db, '1=1') === $expectedAfterEmpty,
+    'An empty answer returns zero, clears only its range, and preserves the same-place outside-range row and all neighbors.');
 $writer->writePeriod('occuspace', 'refusal', 'entries', 'hour', '2026-03-01', '2026-03-01', [
     ['period_start' => '2026-03-01 01:00:00', 'value' => 0],
 ], $import2);
-libraryUseCheck((float)libraryUseRows($db, "source = 'occuspace' AND place_key = 'refusal'")[0]['value'] === 0.0, 'A measured zero is stored as a row.');
+$zeroRows = libraryUseRows($db, "source = 'occuspace' AND place_key = 'refusal' AND period_start = '2026-03-01 01:00:00'");
+libraryUseCheck(count($zeroRows) === 1 && $zeroRows[0]['period_start'] === '2026-03-01 01:00:00'
+    && (float)$zeroRows[0]['value'] === 0.0, 'A measured zero is stored as exactly one row at its period.');
 $writer->writePeriod('vea', 'rounding', 'entries', 'day', '2026-04-01', '2026-04-01', [
     ['period_start' => '2026-04-01 00:00:00', 'value' => 0.12345],
 ], $import2);
@@ -179,24 +229,55 @@ $writer->writePeriod('occuspace', 'spring-forward', 'entries', 'hour', '2026-03-
     ['period_start' => '2026-03-08 01:00:00', 'value' => 2],
     ['period_start' => '2026-03-08 03:00:00', 'value' => 3],
 ], $import1);
-libraryUseCheck(count(libraryUseRows($db, "source = 'occuspace' AND place_key = 'fall-back'")) === 1
-    && count(libraryUseRows($db, "source = 'occuspace' AND place_key = 'spring-forward'")) === 2,
-    'Local wall-clock rows accept the merged November hour and a missing March hour.');
+libraryUseCheck(array_column(libraryUseRows($db, "source = 'occuspace' AND place_key = 'fall-back'"), 'period_start')
+    === ['2025-11-02 01:00:00']
+    && array_column(libraryUseRows($db, "source = 'occuspace' AND place_key = 'spring-forward'"), 'period_start')
+    === ['2026-03-08 01:00:00', '2026-03-08 03:00:00'],
+    'Local wall-clock rows preserve the merged November 01:00 and missing March 02:00 timestamps exactly.');
 
 $log = new LibraryUseImportLog($db);
+$startBefore = time();
 $logId = $log->start('vea', 'institution', 'sync', '2026-01-01', '2026-01-01');
-$running = $db->createCommand('SELECT status, started_by_user_id FROM library_use_imports WHERE id = :id', [':id' => $logId])->queryOne();
+$startAfter = time();
+$running = $db->createCommand('SELECT status, started_by_user_id, started_at FROM library_use_imports WHERE id = :id', [':id' => $logId])->queryOne();
+$okBefore = time();
 $log->finishOk($logId, 0);
+$okAfter = time();
 $ok = $db->createCommand('SELECT status, rows_written, finished_at FROM library_use_imports WHERE id = :id', [':id' => $logId])->queryOne();
-libraryUseCheck($running['status'] === 'running' && $running['started_by_user_id'] === null
-    && $ok['status'] === 'ok' && (int)$ok['rows_written'] === 0 && $ok['finished_at'] !== null,
-    'Worker imports start without a user and may finish successfully with zero rows.');
-$failedId = $log->start('vea', 'institution', 'backfill', '2026-01-01', '2026-01-02');
-$log->finishFailed($failedId, str_repeat('synthetic failure ', 100) . 'Bearer abc123SECRET Authorization: Bearer authSECRET');
-$failed = $db->createCommand('SELECT status, error_message, finished_at FROM library_use_imports WHERE id = :id', [':id' => $failedId])->queryOne();
-libraryUseCheck($failed['status'] === 'failed' && $failed['finished_at'] !== null && strlen($failed['error_message']) <= 1000
-    && strpos($failed['error_message'], 'abc123SECRET') === false && strpos($failed['error_message'], 'authSECRET') === false,
-    'Failure messages are redacted before truncation and receive a finish time.');
+libraryUseCheck(date_default_timezone_get() === 'UTC'
+    && $running['status'] === 'running' && $running['started_by_user_id'] === null
+    && libraryUseTimestampMatchesWindow($running['started_at'], $startBefore, $startAfter)
+    && $ok['status'] === 'ok' && (int)$ok['rows_written'] === 0
+    && libraryUseTimestampMatchesWindow($ok['finished_at'], $okBefore, $okAfter),
+    'Worker imports store running and successful timestamps as New York local time with a UTC process timezone.');
+
+foreach ([
+    'Bearer x', 'Bearer <x>', 'Bearer "x"', "Bearer 'x'", 'Bearer abc123==', 'Authorization: Bearer x',
+] as $redactionCase) {
+    $redacted = libraryUseFinishFailure($log, $db, $redactionCase);
+    libraryUseCheck($redacted['status'] === 'failed' && $redacted['error_message'] === '[REDACTED]'
+        && $redacted['finished_at_is_new_york'], 'Failure redaction replaces the complete sensitive phrase for: ' . $redactionCase);
+}
+
+$longFailure = libraryUseFinishFailure($log, $db,
+    str_repeat('p', 40) . ' Bearer abc123SECRET Authorization: Bearer authSECRET' . "\n" . str_repeat('tail', 600));
+libraryUseCheck($longFailure['status'] === 'failed' && libraryUseCharacterLength($longFailure['error_message']) === 1000
+    && substr_count($longFailure['error_message'], '[REDACTED]') === 2
+    && strpos($longFailure['error_message'], 'abc123SECRET') === false
+    && strpos($longFailure['error_message'], 'authSECRET') === false && $longFailure['finished_at_is_new_york'],
+    'Markers inside a message over 2000 characters are redacted before its first 1000 characters are stored.');
+
+$suffix = ' ordinary suffix ' . str_repeat('z', 600);
+$suffixFailure = libraryUseFinishFailure($log, $db, 'prefix Bearer ' . str_repeat('S', 1500) . $suffix);
+libraryUseCheck($suffixFailure['status'] === 'failed' && strpos($suffixFailure['error_message'], $suffix) !== false
+    && strpos($suffixFailure['error_message'], str_repeat('S', 20)) === false,
+    'Redaction runs before truncation so ordinary text after a long secret survives.');
+
+$unicodeFailure = libraryUseFinishFailure($log, $db, str_repeat('a', 999) . 'é' . 'tail');
+libraryUseCheck($unicodeFailure['status'] === 'failed' && $unicodeFailure['error_message'] === str_repeat('a', 999) . 'é'
+    && preg_match('//u', $unicodeFailure['error_message']) === 1
+    && libraryUseCharacterLength($unicodeFailure['error_message']) === 1000,
+    'A multibyte character at the 1000-character boundary is stored whole in a failed import.');
 
 if ($failures) {
     fwrite(STDERR, 'FAIL: ' . count($failures) . " library use storage checks failed:\n");

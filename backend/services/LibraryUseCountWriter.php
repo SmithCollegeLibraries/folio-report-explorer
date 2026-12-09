@@ -96,7 +96,7 @@ class LibraryUseCountWriter
 
     private function date(string $value): string
     {
-        if (preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $value, $matches) !== 1
+        if (preg_match('/^(\d{4})-(\d{2})-(\d{2})\z/', $value, $matches) !== 1
             || !checkdate((int)$matches[2], (int)$matches[3], (int)$matches[1])) {
             throw new \InvalidArgumentException('Dates must use Y-m-d');
         }
@@ -108,7 +108,7 @@ class LibraryUseCountWriter
         if (!is_string($value)) {
             throw new \InvalidArgumentException('period_start must use Y-m-d H:i:s');
         }
-        if (preg_match('/^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})$/', $value, $matches) !== 1
+        if (preg_match('/^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})\z/', $value, $matches) !== 1
             || !checkdate((int)$matches[2], (int)$matches[3], (int)$matches[1])
             || (int)$matches[4] > 23 || (int)$matches[5] > 59 || (int)$matches[6] > 59) {
             throw new \InvalidArgumentException('period_start must use Y-m-d H:i:s');

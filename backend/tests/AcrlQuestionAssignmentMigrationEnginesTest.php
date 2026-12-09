@@ -332,7 +332,7 @@ try {
         acrlMigrationEngineCheck(!in_array('067_acrl_invites.sql', $dryRunA['baselined'], true) && !in_array('074_acrl_institution_members.sql', $dryRunA['baselined'], true), 'Scenario (a) must not baseline missing 067 or 074.');
         $dryBaselinedA = $dryRunA['baselined'];
         sort($dryBaselinedA, SORT_STRING);
-        acrlMigrationEngineSame($migrationFilesExcept066And067And073And074And075And077And078And079, $dryBaselinedA, 'Scenario (a) dry run must baseline every existing migration other than the missing 066, 067, 073, 074, 075, 077, 078, and 079.');
+        acrlMigrationEngineSame($migrationFilesExcept066And067And073And074And075And077And078And079, $dryBaselinedA, 'Scenario (a) dry run must baseline every existing migration other than the missing 066, 067, 073, 074, 075, 077, 078, 079, and 080.');
         $resultA = MigrationService::run($appDbA, $migrationDir, false);
         acrlMigrationEngineCheck(in_array('066_acrl_question_assignments.sql', $resultA['applied'], true), 'Scenario (a) must execute and record missing 066.');
         acrlMigrationEngineCheck(in_array('067_acrl_invites.sql', $resultA['applied'], true), 'Scenario (a) must execute and record missing 067.');
@@ -343,7 +343,7 @@ try {
         acrlMigrationEngineSame(['066_acrl_question_assignments.sql', '067_acrl_invites.sql', '073_acrl_institutions.sql', '074_acrl_institution_members.sql', '075_weeding.sql', '077_collection_size_report.sql', '078_item_status_reports.sql', '079_location_reports.sql', '080_library_use_tables.sql'], $appliedA, 'Scenario (a) must execute only missing 066, 067, 073, 074, 075, 077, 078, 079, and 080 instead of replaying any previously applied migration.');
         $baselinedA = $resultA['baselined'];
         sort($baselinedA, SORT_STRING);
-        acrlMigrationEngineSame($migrationFilesExcept066And067And073And074And075And077And078And079, $baselinedA, 'Scenario (a) must baseline every previously applied migration except the missing 066, 067, 073, 074, 075, 077, 078, and 079.');
+        acrlMigrationEngineSame($migrationFilesExcept066And067And073And074And075And077And078And079, $baselinedA, 'Scenario (a) must baseline every previously applied migration except the missing 066, 067, 073, 074, 075, 077, 078, 079, and 080.');
         $questionCountA = (int)$appDbA->createCommand("SELECT COUNT(*) FROM acrl_questions WHERE survey_year = 2025 AND sheet = 'survey' AND question_id = '60' AND part = 'A'")->queryScalar();
         acrlMigrationEngineSame(0, $questionCountA, 'Scenario (a) must keep the deliberately deleted seed question deleted.');
     } catch (Throwable $error) {
@@ -373,7 +373,7 @@ try {
         acrlMigrationEngineCheck(in_array('073_acrl_institutions.sql', $resultB['applied'], true), 'Scenario (b) must apply missing 073.');
         $baselinedB = $resultB['baselined'];
         sort($baselinedB, SORT_STRING);
-        acrlMigrationEngineSame($migrationFilesExcept073And074And075And077And078And079, $baselinedB, 'Scenario (b) must baseline every migration except incomplete 073, missing 074 and 075, and missing 077, 078, and 079 when legacy ACRL schemas are present.');
+        acrlMigrationEngineSame($migrationFilesExcept073And074And075And077And078And079, $baselinedB, 'Scenario (b) must baseline every migration except incomplete 073, missing 074 and 075, and missing 077, 078, 079, and 080 when legacy ACRL schemas are present.');
         acrlMigrationEngineSame(['073_acrl_institutions.sql', '074_acrl_institution_members.sql', '075_weeding.sql', '077_collection_size_report.sql', '078_item_status_reports.sql', '079_location_reports.sql', '080_library_use_tables.sql'], $resultB['applied'], 'Scenario (b) must apply the missing institution, membership, Weeding, collection-size, item-status, location-report, and library-use migrations.');
         $questionCountB = (int)$appDbB->createCommand("SELECT COUNT(*) FROM acrl_questions WHERE survey_year = 2025 AND sheet = 'survey' AND question_id = '60' AND part = 'A'")->queryScalar();
         acrlMigrationEngineSame(0, $questionCountB, 'Scenario (b) must keep the deleted seed question deleted.');

@@ -140,7 +140,7 @@ final class LibraryUseMigrationRecognitionService
     private static function columnsAppearComplete($db, string $table, array $expected): bool
     {
         $rows = $db->createCommand(
-            'SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT, EXTRA FROM information_schema.COLUMNS'
+            'SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT, EXTRA, CHARACTER_SET_NAME FROM information_schema.COLUMNS'
                 . ' WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = :table',
             [':table' => $table]
         )->queryAll();
@@ -160,9 +160,11 @@ final class LibraryUseMigrationRecognitionService
             $defaultMatches = $shape[2] === null
                 ? $actualDefault === null
                 : trim((string)$actualDefault, "'") === (string)$shape[2];
+            $characterSetMatches = preg_match('/^(?:char|varchar|tinytext|text|mediumtext|longtext|enum|set)(?:\\(|$)/', $shape[0]) !== 1
+                || strtolower((string)$column['CHARACTER_SET_NAME']) === 'utf8mb4';
             if (self::normalizeColumnType((string)$column['COLUMN_TYPE']) !== $shape[0]
                 || strtoupper((string)$column['IS_NULLABLE']) !== $shape[1]
-                || !$defaultMatches || strtolower((string)$column['EXTRA']) !== $shape[3]) {
+                || !$defaultMatches || !$characterSetMatches || strtolower((string)$column['EXTRA']) !== $shape[3]) {
                 return false;
             }
         }
@@ -171,6 +173,9 @@ final class LibraryUseMigrationRecognitionService
 
     private static function normalizeColumnType(string $type): string
     {
+        if (preg_match('/^enum\\((.*)\\)$/i', $type, $matches) === 1) {
+            return 'enum(' . $matches[1] . ')';
+        }
         $type = strtolower($type);
         if (preg_match('/^(tinyint|smallint|mediumint|int|bigint)\((\d+)\)(.*)$/', $type, $matches) === 1
             && !($matches[1] === 'tinyint' && $matches[2] === '1')) {
