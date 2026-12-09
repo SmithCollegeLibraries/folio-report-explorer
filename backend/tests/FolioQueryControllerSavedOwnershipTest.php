@@ -170,6 +170,23 @@ $afterFind = function ($event) use ($db, $race) {
 yii\base\Event::on(SavedQuery::class, SavedQuery::EVENT_AFTER_FIND, $afterFind, ['handler' => $afterFind]);
 $raceResult = savedOwnershipCall('actionSavedDelete', [$race]);
 savedOwnershipAssert(Yii::$app->response->statusCode === 403 && $raceResult['error'] === 'Forbidden' && savedOwnershipCount('saved_queries', $race) === 1, 'A row made global before the delete write must survive.');
+$toggleRace = savedOwnershipAddQuery(1);
+$interveningPin = function ($event) use ($db, $toggleRace) {
+    yii\base\Event::off(SavedQuery::class, SavedQuery::EVENT_AFTER_FIND, $event->data['handler']);
+    $db->createCommand()->update('saved_queries', ['is_pinned' => 1], ['id' => $toggleRace, 'user_id' => 1])->execute();
+};
+yii\base\Event::on(SavedQuery::class, SavedQuery::EVENT_AFTER_FIND, $interveningPin, ['handler' => $interveningPin]);
+savedOwnershipCall('actionSavedPin', [$toggleRace]);
+savedOwnershipAssert(Yii::$app->response->statusCode === 200 && (int)SavedQuery::findOne($toggleRace)->is_pinned === 0, 'An overlapping same-owner pin toggle must succeed and restore the original value.');
+$globalPinRace = savedOwnershipAddQuery(1);
+$globalizeAfterFind = function ($event) use ($db, $globalPinRace) {
+    yii\base\Event::off(SavedQuery::class, SavedQuery::EVENT_AFTER_FIND, $event->data['handler']);
+    $db->createCommand()->update('saved_queries', ['is_global' => 1], ['id' => $globalPinRace])->execute();
+};
+yii\base\Event::on(SavedQuery::class, SavedQuery::EVENT_AFTER_FIND, $globalizeAfterFind, ['handler' => $globalizeAfterFind]);
+$freshPin = savedOwnershipCall('actionSavedPin', [$globalPinRace]);
+$storedGlobalPin = $db->createCommand('SELECT is_pinned, is_global FROM saved_queries WHERE id = :id', [':id' => $globalPinRace])->queryOne();
+savedOwnershipAssert(Yii::$app->response->statusCode === 200 && $freshPin['is_global'] === true && $freshPin['canEdit'] === true && $freshPin['canDelete'] === false && $freshPin['is_pinned'] === (bool)$storedGlobalPin['is_pinned'] && $freshPin['is_global'] === (bool)$storedGlobalPin['is_global'], 'Pin response must reflect the stored row when it becomes global after lookup.');
 
 $globalForToggle = savedOwnershipAddQuery(2);
 $forbiddenGlobal = savedOwnershipCall('actionSavedGlobal', [$globalForToggle]);
@@ -251,6 +268,9 @@ savedOwnershipAssert(savedOwnershipCount('saved_queries', $widgetOwned) === 0, '
 savedOwnershipIdentity(2);
 savedOwnershipCall('actionDashboardWidgetRemove', [12]);
 savedOwnershipAssert(savedOwnershipCount('saved_queries', $widgetGlobal) === 1 && (int)$db->createCommand('SELECT COUNT(*) FROM user_dashboard_widgets WHERE widget_template_id = 12')->queryScalar() === 0, 'Non-admin removal must drop membership and keep a global query (' . savedOwnershipCount('saved_queries', $widgetGlobal) . '/' . $db->createCommand('SELECT COUNT(*) FROM user_dashboard_widgets WHERE widget_template_id = 12')->queryScalar() . ', status ' . Yii::$app->response->statusCode . ').');
+$removedPreference = $db->createCommand('SELECT hidden FROM user_dashboard_prefs WHERE user_id = 2 AND saved_query_id = :id', [':id' => $widgetGlobal])->queryAll();
+$removerDashboard = savedOwnershipCall('actionDashboard');
+savedOwnershipAssert(count($removedPreference) === 1 && (int)$removedPreference[0]['hidden'] === 1 && !in_array($widgetGlobal, array_column($removerDashboard['items'], 'id'), true) && in_array($widgetGlobal, array_column($removerDashboard['hidden'], 'id'), true), 'A first-time remover must receive a hidden preference and see the global query only in hidden items.');
 savedOwnershipIdentity(3);
 $otherDashboard = savedOwnershipCall('actionDashboard');
 savedOwnershipAssert(in_array($widgetGlobal, array_column($otherDashboard['items'], 'id'), true), 'A kept global query must remain on another user’s Dashboard.');

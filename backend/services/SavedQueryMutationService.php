@@ -17,18 +17,16 @@ class SavedQueryMutationService
             $permissionContext['isAdmin']
         );
         if (!$permissions['canEdit']) return false;
-        $isPinned = $query->is_pinned ? 0 : 1;
         if ($permissionContext['isAdmin']) {
-            $query->is_pinned = $isPinned;
+            $query->is_pinned = $query->is_pinned ? 0 : 1;
             $query->save(false);
             return true;
         }
         $updated = Yii::$app->db->createCommand(
-            'UPDATE saved_queries SET is_pinned = :pinned WHERE id = :id AND user_id = :uid',
-            [':pinned' => $isPinned, ':id' => (int)$query->id, ':uid' => (int)$permissionContext['userId']]
+            'UPDATE saved_queries SET is_pinned = 1 - COALESCE(is_pinned, 0) WHERE id = :id AND user_id = :uid',
+            [':id' => (int)$query->id, ':uid' => (int)$permissionContext['userId']]
         )->execute();
         if (!$updated) return false;
-        $query->is_pinned = $isPinned;
         return true;
     }
 

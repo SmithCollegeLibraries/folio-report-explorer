@@ -231,12 +231,13 @@ class FolioQueryController extends Controller
         $isGuest = Yii::$app->user->isGuest;
         $cacheKey = [Yii::$app->user->identity ?? null, $userId, $isGuest];
         if ($this->savedPermissionContext === null || $this->savedPermissionCacheKey !== $cacheKey) {
-            $this->savedPermissionCacheKey = $cacheKey;
-            $this->savedPermissionContext = [
+            $permissionContext = [
                 'userId' => $userId,
                 'isGuest' => $isGuest,
                 'isAdmin' => YII_ENV === 'dev' || (!$isGuest && $this->isPersistedAdministrator()),
             ];
+            $this->savedPermissionContext = $permissionContext;
+            $this->savedPermissionCacheKey = $cacheKey;
         }
         return $this->savedPermissionContext;
     }
@@ -4241,6 +4242,7 @@ class FolioQueryController extends Controller
             Yii::$app->response->statusCode = 403;
             return ['error' => 'Forbidden'];
         }
+        $query->refresh();
         return $this->formatSaved($query, $permissionContext);
     }
 

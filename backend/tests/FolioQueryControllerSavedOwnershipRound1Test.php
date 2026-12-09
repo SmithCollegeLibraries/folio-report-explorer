@@ -16,10 +16,15 @@ use yii\web\Application;
 class SavedOwnershipRound1Controller extends FolioQueryController
 {
     public $adminChecks = 0;
+    public $failAdminLookupOnce = false;
 
     protected function isPersistedAdministrator(): bool
     {
         $this->adminChecks++;
+        if ($this->failAdminLookupOnce) {
+            $this->failAdminLookupOnce = false;
+            throw new RuntimeException('synthetic stored-role lookup failure');
+        }
         return parent::isPersistedAdministrator();
     }
 }
@@ -184,6 +189,20 @@ $mutableIdentity->id = 1;
 savedRound1Flags(savedRound1Call($manualContext, 'actionSavedDetail', [$foreign]), false, false, 'same identity new id');
 Yii::$app->user->setIdentity(null);
 savedRound1Flags(savedRound1Call($manualContext, 'actionSavedDetail', [$orphan]), false, false, 'same controller guest');
+
+$retryContext = new SavedOwnershipRound1Controller('folio-query', Yii::$app);
+savedRound1Identity(9);
+savedRound1Flags(savedRound1Call($retryContext, 'actionSavedDetail', [$foreign]), true, true, 'lookup-retry prior admin');
+savedRound1Identity(1);
+$retryContext->failAdminLookupOnce = true;
+$lookupFailed = false;
+try {
+    $retryContext->actionSavedDetail($foreign);
+} catch (RuntimeException $error) {
+    $lookupFailed = $error->getMessage() === 'synthetic stored-role lookup failure';
+}
+savedRound1Assert($lookupFailed, 'The stored-role lookup must fail once during the caller change.');
+savedRound1Flags(savedRound1Call($retryContext, 'actionSavedDetail', [$foreign]), false, false, 'lookup retry regular user');
 
 // The real AccessControl filter must deny regular and forged admins, then allow a stored admin.
 $globalToggle = savedRound1Query(2);
