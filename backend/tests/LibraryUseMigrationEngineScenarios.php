@@ -110,7 +110,7 @@ function runLibraryUseMigrationScenarios(
         try {
             MigrationService::run($appDbN, $migrationDir, false);
         } catch (RuntimeException $error) {
-            $enumFailed = true;
+            $enumFailed = $error->getMessage() === 'Migration 080 left the library use schema incomplete.';
         }
         acrlMigrationEngineCheck($enumFailed, 'Scenario (n) executing 080 over wrong-case ENUM literals must fail its schema check.');
         acrlMigrationEngineSame(0, (int)$appDbN->createCommand("SELECT COUNT(*) FROM schema_migrations WHERE filename = '080_library_use_tables.sql'")->queryScalar(), 'Scenario (n) wrong-case ENUM execution must not record 080.');
@@ -122,7 +122,7 @@ function runLibraryUseMigrationScenarios(
         try {
             MigrationService::run($appDbN, $migrationDir, false);
         } catch (RuntimeException $error) {
-            $charsetFailed = true;
+            $charsetFailed = $error->getMessage() === 'Migration 080 left the library use schema incomplete.';
         }
         acrlMigrationEngineCheck($charsetFailed, 'Scenario (n) executing 080 over a wrong column charset must fail its schema check.');
         acrlMigrationEngineSame(0, (int)$appDbN->createCommand("SELECT COUNT(*) FROM schema_migrations WHERE filename = '080_library_use_tables.sql'")->queryScalar(), 'Scenario (n) wrong column charset execution must not record 080.');

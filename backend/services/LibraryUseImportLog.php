@@ -41,12 +41,11 @@ class LibraryUseImportLog
     public function finishFailed(int $id, $message): void
     {
         $message = ApiKeyRedactor::redact($message);
-        $value = '(?:<[^>\r\n]*>|"[^"\r\n]*"|\'[^\'\r\n]*\'|[A-Za-z0-9._~+\/=\-]+)';
-        $redactedValue = '\\[REDACTED\\](?:' . $value . ')?';
-        $message = preg_replace('/\bBearer\s+(?:' . $redactedValue . '|' . $value . ')/i', '[REDACTED]', $message);
+        $message = preg_replace('/\bBearer\s+\S+/i', ApiKeyRedactor::REDACTED, $message);
         $message = preg_replace('/\bAuthorization\s*:\s*[^\r\n]*/i', '[REDACTED]', $message);
+        $message = $this->truncateCharacters($message);
         $this->db()->createCommand()->update('library_use_imports', [
-            'status' => 'failed', 'error_message' => $this->truncateCharacters($message),
+            'status' => 'failed', 'error_message' => $message,
             'finished_at' => $this->timestamp(),
         ], ['id' => $id])->execute();
     }
@@ -64,11 +63,12 @@ class LibraryUseImportLog
     private function truncateCharacters(string $message): string
     {
         if (function_exists('mb_substr')) {
-            return mb_substr($message, 0, 1000, 'UTF-8');
-        }
-        if (preg_match('/\A.{0,1000}/us', $message, $matches) === 1) {
+            $message = mb_substr($message, 0, 1000, 'UTF-8');
+        } elseif (preg_match('/\A.{0,1000}/us', $message, $matches) === 1) {
             return $matches[0];
+        } else {
+            return ApiKeyRedactor::REDACTED;
         }
-        return ApiKeyRedactor::REDACTED;
+        return preg_match('//u', $message) === 1 ? $message : ApiKeyRedactor::REDACTED;
     }
 }

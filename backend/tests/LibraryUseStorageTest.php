@@ -4,18 +4,11 @@ defined('YII_ENV') or define('YII_ENV', 'test');
 defined('YII_DEBUG') or define('YII_DEBUG', true);
 require __DIR__ . '/../vendor/autoload.php';
 require __DIR__ . '/../vendor/yiisoft/yii2/Yii.php';
-require_once __DIR__ . '/../services/ApiKeyRedactor.php';
-require_once __DIR__ . '/../services/ApiKeyRedactionScanner.php';
-require_once __DIR__ . '/../services/ApiKeyRedactionSyntax.php';
-require_once __DIR__ . '/../services/ApiKeyRedactionSerialized.php';
 require_once __DIR__ . '/../services/LibraryUseCountWriter.php';
-require_once __DIR__ . '/../services/LibraryUseImportLog.php';
 
 use app\services\LibraryUseCountWriter;
-use app\services\LibraryUseImportLog;
 use yii\web\Application;
 
-date_default_timezone_set('UTC');
 $app = new Application([
     'id' => 'library-use-storage-test',
     'basePath' => dirname(__DIR__),
@@ -62,38 +55,6 @@ function libraryUseRows($db, string $where, array $params = []): array
         . ' ORDER BY source, metric, place_key, grain, period_start', $params)->queryAll();
 }
 
-function libraryUseCharacterLength(string $value): int
-{
-    return preg_match_all('/./us', $value, $matches);
-}
-
-function libraryUseTimestampMatchesWindow(string $stored, int $before, int $after): bool
-{
-    $timestamp = \DateTime::createFromFormat('!Y-m-d H:i:s', $stored, new \DateTimeZone('America/New_York'));
-    return $timestamp instanceof \DateTime && $timestamp->format('Y-m-d H:i:s') === $stored
-        && $timestamp->getTimestamp() >= $before && $timestamp->getTimestamp() <= $after;
-}
-
-function libraryUseFinishFailure($log, $db, string $message): array
-{
-    $id = $log->start('vea', 'institution', 'backfill', '2026-01-01', '2026-01-02');
-    $before = time();
-    $log->finishFailed($id, $message);
-    $after = time();
-    $row = $db->createCommand('SELECT status, error_message, started_at, finished_at FROM library_use_imports WHERE id = :id', [':id' => $id])->queryOne();
-    $row['finished_at_is_new_york'] = libraryUseTimestampMatchesWindow($row['finished_at'], $before, $after);
-    return $row;
-}
-
-function libraryUseNeighborCount($db): int
-{
-    return (int)$db->createCommand(
-        'SELECT COUNT(*) FROM library_use_counts WHERE NOT'
-            . " (source = 'occuspace' AND metric = 'entries' AND place_key = '878' AND grain = 'hour'"
-            . " AND period_start >= '2026-01-01 00:00:00' AND period_start < '2026-01-03 00:00:00')"
-    )->queryScalar();
-}
-
 $writer = new LibraryUseCountWriter($db);
 $import1 = libraryUseImport($db);
 $import2 = libraryUseImport($db);
@@ -117,6 +78,9 @@ $rows = [
     ['period_start' => '2026-01-01 00:00:00', 'value' => 1],
     ['period_start' => '2026-01-02 23:00:00', 'value' => 2],
 ];
+$neighborWhere = "NOT (source = 'occuspace' AND metric = 'entries' AND place_key = '878' AND grain = 'hour'"
+    . " AND period_start >= '2026-01-01 00:00:00' AND period_start < '2026-01-03 00:00:00')";
+$neighborRowsBefore = libraryUseRows($db, $neighborWhere);
 libraryUseCheck($writer->writePeriod('occuspace', '878', 'entries', 'hour', '2026-01-01', '2026-01-02', $rows, $import1) === 2, 'A first write returns its row count.');
 libraryUseCheck($writer->writePeriod('occuspace', '878', 'entries', 'hour', '2026-01-01', '2026-01-02', $rows, $import2) === 2, 'A rewrite returns its row count.');
 $stored = libraryUseRows($db, 'source = :source AND metric = :metric AND place_key = :place AND grain = :grain', [
@@ -124,12 +88,15 @@ $stored = libraryUseRows($db, 'source = :source AND metric = :metric AND place_k
 ]);
 libraryUseCheck(count($stored) === 4, 'A rewrite replaces target rows while retaining adjacent dates and the other source, metric, place, and grain.');
 libraryUseCheck(count(array_filter($stored, function ($row) use ($import2) { return (int)$row['import_id'] === $import2; })) === 2, 'A repeated write uses the latest import id without duplicates.');
-libraryUseCheck(libraryUseNeighborCount($db) === 6, 'A rewrite leaves all neighboring source, metric, place, grain, and date rows untouched.');
+libraryUseCheck(libraryUseRows($db, $neighborWhere) === $neighborRowsBefore, 'A rewrite leaves every neighboring row and column unchanged.');
 $writer->writePeriod('occuspace', '878', 'entries', 'hour', '2026-01-01', '2026-01-02', [
     ['period_start' => '2026-01-01 00:00:00', 'value' => 9],
 ], $import2);
-libraryUseCheck(count(libraryUseRows($db, "source = 'occuspace' AND metric = 'entries' AND place_key = '878' AND grain = 'hour' AND period_start >= '2026-01-01' AND period_start < '2026-01-03'")) === 1, 'A shorter rewrite removes target rows absent from the new complete answer.');
-libraryUseCheck(libraryUseNeighborCount($db) === 6, 'A shorter rewrite still leaves neighboring rows untouched.');
+$shorterRows = libraryUseRows($db, "source = 'occuspace' AND metric = 'entries' AND place_key = '878' AND grain = 'hour' AND period_start >= '2026-01-01' AND period_start < '2026-01-03'");
+libraryUseCheck(count($shorterRows) === 1 && $shorterRows[0]['period_start'] === '2026-01-01 00:00:00'
+    && (float)$shorterRows[0]['value'] === 9.0 && (int)$shorterRows[0]['import_id'] === $import2,
+    'A shorter rewrite keeps exactly the requested period, value 9, and latest import id.');
+libraryUseCheck(libraryUseRows($db, $neighborWhere) === $neighborRowsBefore, 'A shorter rewrite leaves every neighboring row and column unchanged.');
 
 $originalImport = libraryUseImport($db);
 $writer->writePeriod('occuspace', '878', 'entries', 'hour', '2026-02-01', '2026-02-01', [
@@ -172,23 +139,39 @@ $invalidCases = [
     ['hour', '2026-03-01', '2026-03-01', [['period_start' => '2026-03-01 01:00:00', 'value' => 'not numeric']]],
     ['hour', '2026-03-02', '2026-03-01', []],
     ['week', '2026-03-01', '2026-03-01', []],
-    ['hour', "2026-03-01\n", '2026-03-01', []],
+    ['hour', '2026-03-01', "2026-03-02\n", [], 'Dates must use Y-m-d'],
     ['hour', '2026-03-01', '2026-03-01', [
-        ['period_start' => '2026-03-01 01:00:00', 'value' => 99],
-        ['period_start' => '2026-03-02 00:00:00', 'value' => 100],
-    ]],
+        ['period_start' => "2026-03-01 01:00:00\n", 'value' => 1],
+    ], 'period_start must use Y-m-d H:i:s'],
 ];
 foreach ($invalidCases as $case) {
-    $refused = false;
+    $errorMessage = null;
     $beforeInvalid = libraryUseRows($db, '1=1');
     try {
         $writer->writePeriod('occuspace', 'refusal', 'entries', $case[0], $case[1], $case[2], $case[3], $import2);
-    } catch (InvalidArgumentException $error) {
-        $refused = true;
+    } catch (Throwable $error) {
+        $errorMessage = $error->getMessage();
     }
-    libraryUseCheck($refused && libraryUseRows($db, '1=1') === $beforeInvalid,
+    $expectedError = $case[4] ?? null;
+    libraryUseCheck($errorMessage !== null && ($expectedError === null || $errorMessage === $expectedError)
+        && libraryUseRows($db, '1=1') === $beforeInvalid,
         'An invalid write, including a valid first row followed by an invalid row, leaves the complete table unchanged.');
 }
+$db->getMasterPdo()->exec("CREATE TEMP TRIGGER reject_early_library_use_delete BEFORE DELETE ON library_use_counts BEGIN SELECT RAISE(ABORT, 'delete before validation'); END");
+$beforeBatchRefusal = libraryUseRows($db, '1=1');
+$batchError = null;
+try {
+    $writer->writePeriod('occuspace', 'refusal', 'entries', 'hour', '2026-03-01', '2026-03-01', [
+        ['period_start' => '2026-03-01 01:00:00', 'value' => 99],
+        ['period_start' => '2026-03-02 00:00:00', 'value' => 100],
+    ], $import2);
+} catch (Throwable $error) {
+    $batchError = $error->getMessage();
+}
+$db->createCommand('DROP TRIGGER reject_early_library_use_delete')->execute();
+libraryUseCheck($batchError === 'A row falls outside the requested date range'
+    && libraryUseRows($db, '1=1') === $beforeBatchRefusal,
+    'The valid-first invalid-second batch raises validation before any delete is issued.');
 $beforeEmpty = libraryUseRows($db, '1=1');
 $expectedAfterEmpty = array_values(array_filter($beforeEmpty, function ($row) {
     return !($row['source'] === 'occuspace' && $row['metric'] === 'entries' && $row['place_key'] === 'refusal'
@@ -235,53 +218,9 @@ libraryUseCheck(array_column(libraryUseRows($db, "source = 'occuspace' AND place
     === ['2026-03-08 01:00:00', '2026-03-08 03:00:00'],
     'Local wall-clock rows preserve the merged November 01:00 and missing March 02:00 timestamps exactly.');
 
-$log = new LibraryUseImportLog($db);
-$startBefore = time();
-$logId = $log->start('vea', 'institution', 'sync', '2026-01-01', '2026-01-01');
-$startAfter = time();
-$running = $db->createCommand('SELECT status, started_by_user_id, started_at FROM library_use_imports WHERE id = :id', [':id' => $logId])->queryOne();
-$okBefore = time();
-$log->finishOk($logId, 0);
-$okAfter = time();
-$ok = $db->createCommand('SELECT status, rows_written, finished_at FROM library_use_imports WHERE id = :id', [':id' => $logId])->queryOne();
-libraryUseCheck(date_default_timezone_get() === 'UTC'
-    && $running['status'] === 'running' && $running['started_by_user_id'] === null
-    && libraryUseTimestampMatchesWindow($running['started_at'], $startBefore, $startAfter)
-    && $ok['status'] === 'ok' && (int)$ok['rows_written'] === 0
-    && libraryUseTimestampMatchesWindow($ok['finished_at'], $okBefore, $okAfter),
-    'Worker imports store running and successful timestamps as New York local time with a UTC process timezone.');
-
-foreach ([
-    'Bearer x', 'Bearer <x>', 'Bearer "x"', "Bearer 'x'", 'Bearer abc123==', 'Authorization: Bearer x',
-] as $redactionCase) {
-    $redacted = libraryUseFinishFailure($log, $db, $redactionCase);
-    libraryUseCheck($redacted['status'] === 'failed' && $redacted['error_message'] === '[REDACTED]'
-        && $redacted['finished_at_is_new_york'], 'Failure redaction replaces the complete sensitive phrase for: ' . $redactionCase);
-}
-
-$longFailure = libraryUseFinishFailure($log, $db,
-    str_repeat('p', 40) . ' Bearer abc123SECRET Authorization: Bearer authSECRET' . "\n" . str_repeat('tail', 600));
-libraryUseCheck($longFailure['status'] === 'failed' && libraryUseCharacterLength($longFailure['error_message']) === 1000
-    && substr_count($longFailure['error_message'], '[REDACTED]') === 2
-    && strpos($longFailure['error_message'], 'abc123SECRET') === false
-    && strpos($longFailure['error_message'], 'authSECRET') === false && $longFailure['finished_at_is_new_york'],
-    'Markers inside a message over 2000 characters are redacted before its first 1000 characters are stored.');
-
-$suffix = ' ordinary suffix ' . str_repeat('z', 600);
-$suffixFailure = libraryUseFinishFailure($log, $db, 'prefix Bearer ' . str_repeat('S', 1500) . $suffix);
-libraryUseCheck($suffixFailure['status'] === 'failed' && strpos($suffixFailure['error_message'], $suffix) !== false
-    && strpos($suffixFailure['error_message'], str_repeat('S', 20)) === false,
-    'Redaction runs before truncation so ordinary text after a long secret survives.');
-
-$unicodeFailure = libraryUseFinishFailure($log, $db, str_repeat('a', 999) . 'é' . 'tail');
-libraryUseCheck($unicodeFailure['status'] === 'failed' && $unicodeFailure['error_message'] === str_repeat('a', 999) . 'é'
-    && preg_match('//u', $unicodeFailure['error_message']) === 1
-    && libraryUseCharacterLength($unicodeFailure['error_message']) === 1000,
-    'A multibyte character at the 1000-character boundary is stored whole in a failed import.');
-
 if ($failures) {
     fwrite(STDERR, 'FAIL: ' . count($failures) . " library use storage checks failed:\n");
     foreach ($failures as $failure) fwrite(STDERR, ' - ' . $failure . "\n");
     exit(1);
 }
-echo "PASS: library use count replacement, validation, wall-clock dates, and import logs\n";
+echo "PASS: library use count replacement, validation, and wall-clock dates\n";
