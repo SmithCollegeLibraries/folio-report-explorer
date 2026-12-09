@@ -2696,7 +2696,7 @@ class FolioSchemaService
         // Append Five Colleges location naming schema
         $lines[] = "\n--- Five Colleges Location Naming Schema ---";
         $lines[] = "This FOLIO instance is shared by the Five Colleges of Western Massachusetts.";
-        $lines[] = "Location hierarchy: loc-institution__t ('Five Colleges') → loc-campus__t (7 campuses) → loc-library__t (33 libraries) → location__t (354 locations).";
+        $lines[] = "Location hierarchy: locinstitution__t ('Five Colleges') → loccampus__t (7 campuses) → loclibrary__t (33 libraries) → location__t (354 locations).";
         $lines[] = "";
         $lines[] = "Campus abbreviation codes prefix ALL library and location names:";
         $lines[] = "  SC = Smith College";
