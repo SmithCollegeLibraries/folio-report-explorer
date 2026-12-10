@@ -21,6 +21,7 @@ $app = new Application([
 ]);
 $app->errorHandler->unregister();
 $db = $app->db;
+$db->createCommand('PRAGMA foreign_keys = ON')->execute();
 $db->createCommand('CREATE TABLE users (id INTEGER PRIMARY KEY)')->execute();
 $db->createCommand('CREATE TABLE library_use_imports (
     id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL, place_key TEXT NOT NULL,
@@ -62,8 +63,13 @@ function libraryUseImportLogFinishFailure($log, $db, string $message): array
     $row = $db->createCommand('SELECT status, error_message, started_at, finished_at FROM library_use_imports WHERE id = :id', [':id' => $id])->queryOne();
     $row['finished_at_matches_window'] = $row['finished_at'] !== null
         && libraryUseImportLogTimestampMatchesWindow($row['finished_at'], $before, $after);
+    libraryUseImportLogCheck($row['status'] === 'failed' && $row['finished_at_matches_window'],
+        'Each failed import fixture reaches failed status with a New York finish timestamp.');
     return $row;
 }
+
+$foreignKeysEnabled = (int)$db->createCommand('PRAGMA foreign_keys')->queryScalar() === 1;
+libraryUseImportLogCheck($foreignKeysEnabled, 'The import-log SQLite connection enforces its user foreign key.');
 
 $log = new LibraryUseImportLog($db);
 $startBefore = time();
@@ -88,13 +94,18 @@ libraryUseImportLogCheck(libraryUseImportLogTimestampMatchesWindow('2025-11-02 0
     'Timestamp checking accepts both UTC instants that format as the repeated New York 01:30.');
 
 $redactionCases = [
-    'Bearer x', 'Bearer <x>', 'Bearer "x"', "Bearer 'x'", 'Bearer abc123==', 'Authorization: Bearer x',
-    'Bearer [REDACTED]<x>', 'Bearer [REDACTED]]<x>', 'Bearer [REDACTED]"x"', "Bearer [REDACTED]'x'",
+    ['Bearer x', '[REDACTED]'], ['Bearer <x>', '[REDACTED]'], ['Bearer "x"', '[REDACTED]'],
+    ["Bearer 'x'", '[REDACTED]'], ['Bearer abc123==', '[REDACTED]'], ['Authorization: Bearer x', '[REDACTED]'],
+    ['Bearer [REDACTED]<x>', '[REDACTED]'], ['Bearer [REDACTED]]<x>', '[REDACTED]'],
+    ['Bearer [REDACTED]"x"', '[REDACTED]'], ["Bearer [REDACTED]'x'", '[REDACTED]'],
+    ['Bearer [REDACTED] <x>', '[REDACTED]'], ['Bearer <first second>', '[REDACTED]'],
+    ['Bearer "x y"', '[REDACTED]'], ['Bearer a,Bearer <x>', '[REDACTED]'],
+    ["Bearer <x>\nnext line survives", "[REDACTED]\nnext line survives"],
 ];
-foreach ($redactionCases as $message) {
-    $failed = libraryUseImportLogFinishFailure($log, $db, $message);
-    libraryUseImportLogCheck($failed['status'] === 'failed' && $failed['error_message'] === '[REDACTED]'
-        && $failed['finished_at_matches_window'], 'Sensitive phrase stores exactly one neutral marker: ' . $message);
+foreach ($redactionCases as $case) {
+    $failed = libraryUseImportLogFinishFailure($log, $db, $case[0]);
+    libraryUseImportLogCheck($failed['error_message'] === $case[1],
+        'Sensitive phrase stores the exact redacted line result: ' . $case[0]);
 }
 
 $sharedRedaction = libraryUseImportLogFinishFailure($log, $db, 'x-api-key: SYNTHETICSECRET');
@@ -104,14 +115,15 @@ libraryUseImportLogCheck($sharedRedaction['status'] === 'failed'
     'The shared API-key redactor removes an X-Api-Key value from the stored message.');
 
 $long = libraryUseImportLogFinishFailure($log, $db,
-    str_repeat('p', 40) . ' Bearer abc123SECRET Authorization: Bearer authSECRET' . "\n" . str_repeat('tail', 600));
+    str_repeat('p', 40) . ' Bearer abc123SECRET' . "\nAuthorization: Bearer authSECRET\n" . str_repeat('tail', 600));
 libraryUseImportLogCheck($long['status'] === 'failed' && libraryUseImportLogCharacterLength($long['error_message']) === 1000
     && substr_count($long['error_message'], '[REDACTED]') === 2
     && strpos($long['error_message'], 'abc123SECRET') === false && strpos($long['error_message'], 'authSECRET') === false,
     'Both markers in a message longer than 2000 characters are redacted before truncation.');
 $suffix = ' ordinary suffix ' . str_repeat('z', 600);
-$suffixResult = libraryUseImportLogFinishFailure($log, $db, 'prefix Bearer ' . str_repeat('S', 1500) . $suffix);
+$suffixResult = libraryUseImportLogFinishFailure($log, $db, 'prefix ?api_key=' . str_repeat('S', 1500) . $suffix);
 libraryUseImportLogCheck(strpos($suffixResult['error_message'], $suffix) !== false
+    && strpos($suffixResult['error_message'], '[REDACTED]') !== false
     && strpos($suffixResult['error_message'], str_repeat('S', 20)) === false,
     'Ordinary suffix text survives because redaction precedes truncation.');
 

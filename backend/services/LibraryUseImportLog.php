@@ -41,7 +41,7 @@ class LibraryUseImportLog
     public function finishFailed(int $id, $message): void
     {
         $message = ApiKeyRedactor::redact($message);
-        $message = preg_replace('/\bBearer\s+\S+/i', ApiKeyRedactor::REDACTED, $message);
+        $message = preg_replace('/\bBearer\b[^\r\n]*/i', ApiKeyRedactor::REDACTED, $message);
         $message = preg_replace('/\bAuthorization\s*:\s*[^\r\n]*/i', '[REDACTED]', $message);
         $message = $this->truncateCharacters($message);
         $this->db()->createCommand()->update('library_use_imports', [

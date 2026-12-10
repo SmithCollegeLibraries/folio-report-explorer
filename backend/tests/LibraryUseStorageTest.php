@@ -81,6 +81,7 @@ $rows = [
 $neighborWhere = "NOT (source = 'occuspace' AND metric = 'entries' AND place_key = '878' AND grain = 'hour'"
     . " AND period_start >= '2026-01-01 00:00:00' AND period_start < '2026-01-03 00:00:00')";
 $neighborRowsBefore = libraryUseRows($db, $neighborWhere);
+libraryUseCheck(count($neighborRowsBefore) === 6, 'The neighboring fixture has all six rows before the first write.');
 libraryUseCheck($writer->writePeriod('occuspace', '878', 'entries', 'hour', '2026-01-01', '2026-01-02', $rows, $import1) === 2, 'A first write returns its row count.');
 libraryUseCheck($writer->writePeriod('occuspace', '878', 'entries', 'hour', '2026-01-01', '2026-01-02', $rows, $import2) === 2, 'A rewrite returns its row count.');
 $stored = libraryUseRows($db, 'source = :source AND metric = :metric AND place_key = :place AND grain = :grain', [
@@ -149,7 +150,7 @@ foreach ($invalidCases as $case) {
     $beforeInvalid = libraryUseRows($db, '1=1');
     try {
         $writer->writePeriod('occuspace', 'refusal', 'entries', $case[0], $case[1], $case[2], $case[3], $import2);
-    } catch (Throwable $error) {
+    } catch (InvalidArgumentException $error) {
         $errorMessage = $error->getMessage();
     }
     $expectedError = $case[4] ?? null;
@@ -165,7 +166,7 @@ try {
         ['period_start' => '2026-03-01 01:00:00', 'value' => 99],
         ['period_start' => '2026-03-02 00:00:00', 'value' => 100],
     ], $import2);
-} catch (Throwable $error) {
+} catch (InvalidArgumentException $error) {
     $batchError = $error->getMessage();
 }
 $db->createCommand('DROP TRIGGER reject_early_library_use_delete')->execute();
